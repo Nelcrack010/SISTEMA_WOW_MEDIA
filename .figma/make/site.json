@@ -1,0 +1,10 @@
+{
+  "description": "Administra transmisiones en vivo de TikTok con herramientas para operar salas, talentos, competencias, widgets de OBS y reportes en tiempo real.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
