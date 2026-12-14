@@ -1,0 +1,947 @@
+'use client'
+
+import { useMemo, useState } from 'react'
+import {
+  computeGoalProgress,
+  computeTopMvp,
+  computeVsMetrics,
+} from '@/lib/wowmedia-defaults'
+import type {
+  EventMechanicsState,
+  EventName,
+  Participant,
+  TeamId,
+  TimerStatus,
+  WidgetStyle,
+  WowmediaLiveState,
+} from '@/types/wowmedia'
+import { Avatar, Button, EditableTimer, Icon, ObsUrl, WidgetPerson } from './ui'
+
+function GameControls({
+  event,
+  isActive,
+  status,
+  mech,
+  onTimerControl,
+  onToggleFog,
+  onToggleFreeze,
+  onActivateMultiplier,
+}: {
+  event: EventName
+  isActive: boolean
+  status: TimerStatus
+  mech: EventMechanicsState
+  onTimerControl: (event: EventName, action: TimerStatus) => void
+  onToggleFog: (event: EventName) => void
+  onToggleFreeze: (event: EventName) => void
+  onActivateMultiplier: (event: EventName) => void
+}) {
+  const multPct = Math.min(
+    100,
+    Math.round((mech.multiplierGiftProgress / Math.max(1, mech.multiplierTargetGifts)) * 100),
+  )
+
+  return (
+    <>
+      <div className="mechanics-row">
+        <button
+          type="button"
+          className={mech.fog ? 'enabled' : ''}
+          onClick={() => onToggleFog(event)}
+          disabled={!isActive}
+        >
+          <Icon name="fog" />
+          Niebla
+        </button>
+        <button
+          type="button"
+          className={mech.frozen ? 'enabled' : ''}
+          onClick={() => onToggleFreeze(event)}
+          disabled={!isActive}
+        >
+          <Icon name="snow" />
+          Congelados
+        </button>
+        <span>
+          {mech.fog && mech.frozen
+            ? 'Niebla + Congelados activos en OBS'
+            : mech.fog
+              ? 'Niebla activa (puntajes ocultos en OBS)'
+              : mech.frozen
+                ? 'Marcador congelado en OBS'
+                : 'Efectos listos'}
+        </span>
+      </div>
+
+      <div className="control-buttons compact-controls">
+        <Button disabled={!isActive} onClick={() => onTimerControl(event, 'idle')}>
+          Listo
+        </Button>
+        <Button
+          tone="primary"
+          icon="play"
+          disabled={!isActive || status === 'running'}
+          onClick={() => onTimerControl(event, 'running')}
+        >
+          Iniciar
+        </Button>
+        <Button
+          disabled={!isActive || status !== 'running'}
+          onClick={() => onTimerControl(event, 'paused')}
+        >
+          Pausar
+        </Button>
+        <Button
+          tone="danger"
+          disabled={!isActive}
+          onClick={() => onTimerControl(event, 'finished')}
+        >
+          Terminar
+        </Button>
+      </div>
+
+      <div className="multiplier-module">
+        <div>
+          <span className="multiplier-badge">x{mech.multiplierFactor}</span>
+          <div>
+            <strong>Multiplicador por regalos</strong>
+            <small>
+              {mech.multiplierActive
+                ? `Activo por ${mech.multiplierSecondsLeft}s`
+                : '10 segundos · activación manual'}
+            </small>
+          </div>
+        </div>
+        <div className="gift-progress">
+          <Icon name="gift" size={15} />
+          <div>
+            <span style={{ width: `${Math.max(2, multPct)}%` }} />
+          </div>
+          <strong>
+            {mech.multiplierGiftProgress} / {mech.multiplierTargetGifts}
+          </strong>
+        </div>
+        <Button disabled={!isActive} onClick={() => onActivateMultiplier(event)}>
+          {mech.multiplierActive
+            ? `Activo (${mech.multiplierSecondsLeft}s)`
+            : `Activar x${mech.multiplierFactor}`}
+        </Button>
+      </div>
+    </>
+  )
+}
+
+/**
+ * Vista operativa en vivo para VS, Multi PK, Equipos, Metas y Papa Quemada.
+ */
+export function CompetitionView({
+  mode,
+  state,
+  isActive,
+  onActivate,
+  onAdjust,
+  onEditParticipants,
+  onUpdateTimerSeconds,
+  onUpdateDefaultDuration,
+  onTimerControl,
+  onChangeRound,
+  onToggleFog,
+  onToggleFreeze,
+  onActivateMultiplier,
+  onSetVsCompetitor,
+  onAdjustWins,
+  onVsRematch,
+  onSetWidgetStyle,
+  onCycleTeam,
+  onUpdateConfig,
+  onUpdateGoals,
+  onAdvanceGoalLevel,
+  onPotatoAction,
+}: {
+  mode: EventName
+  state: WowmediaLiveState
+  isActive: boolean
+  onActivate: () => void
+  onAdjust: (p: Participant) => void
+  onEditParticipants: () => void
+  onUpdateTimerSeconds: (event: EventName, nextRemaining: number, alsoDefault?: boolean) => void
+  onUpdateDefaultDuration: (event: EventName, nextDuration: number) => void
+  onTimerControl: (event: EventName, action: TimerStatus) => void
+  onChangeRound: (event: EventName, delta: number) => void
+  onToggleFog: (event: EventName) => void
+  onToggleFreeze: (event: EventName) => void
+  onActivateMultiplier: (event: EventName) => void
+  onSetVsCompetitor: (side: 'left' | 'right', participantId: number) => void
+  onAdjustWins: (participantId: number, delta: number) => void
+  onVsRematch: () => void
+  onSetWidgetStyle: (event: EventName, style: WidgetStyle) => void
+  onCycleTeam: (participantId: number) => void
+  onUpdateConfig: (event: EventName, patch: Partial<WowmediaLiveState['configs'][EventName]>) => void
+  onUpdateGoals: (patch: Partial<WowmediaLiveState['goals']>) => void
+  onAdvanceGoalLevel: () => void
+  onPotatoAction: (action: 'next' | 'eliminate' | 'save' | 'reset' | 'setTurn', targetId?: number) => void
+}) {
+  const [customGoalInput, setCustomGoalInput] = useState(String(state.goals.libreTarget))
+
+  const active = useMemo(() => state.participants.filter((p) => p.active), [state.participants])
+  const sortedActive = useMemo(() => [...active].sort((a, b) => b.score - a.score), [active])
+
+  const timer = state.timers[mode]
+  const mech = state.mechanics[mode]
+  const cfg = state.configs[mode]
+  const obsCfg = state.obsWidgets[mode]
+
+  const totalScore = useMemo(() => active.reduce((sum, p) => sum + p.score, 0), [active])
+  const topMvp = useMemo(() => computeTopMvp(state.giftEvents), [state.giftEvents])
+
+  // Datos calculados para VS
+  const vsLeft = active.find((p) => p.id === state.vs.leftParticipantId) ?? active[0]
+  const vsRight =
+    active.find((p) => p.id === state.vs.rightParticipantId && p.id !== vsLeft?.id) ??
+    active.find((p) => p.id !== vsLeft?.id) ??
+    active[1] ??
+    vsLeft
+  const vsMetrics = computeVsMetrics(vsLeft?.score ?? 0, vsRight?.score ?? 0)
+
+  // Datos calculados para Equipos
+  const teamDefs: Array<{ id: TeamId; label: string }> = [
+    { id: 'rosa', label: 'Equipo Rosa' },
+    { id: 'azul', label: 'Equipo Azul' },
+    { id: 'morado', label: 'Equipo Morado' },
+  ].slice(0, cfg.teamCount) as Array<{ id: TeamId; label: 'Equipo Rosa' | 'Equipo Azul' | 'Equipo Morado' }>
+
+  const teamsData = teamDefs.map((team) => {
+    const members = active.filter((p) => p.teamId === team.id)
+    const score = members.reduce((sum, p) => sum + p.score, 0)
+    const wins = members.reduce((sum, p) => sum + p.wins, 0)
+    return { ...team, members, score, wins }
+  })
+  const teamsGrandTotal = teamsData.reduce((sum, t) => sum + t.score, 0)
+
+  // Datos calculados para Metas
+  const goalRep = active.find((p) => p.id === state.goals.representativeId) ?? active[0]
+  const goalProgress = computeGoalProgress(
+    goalRep?.score ?? 0,
+    state.goals.mode,
+    state.goals.libreTarget,
+    cfg.scenarioLevels,
+    state.goals.scenarioLevel,
+  )
+
+  // Datos calculados para Papa Quemada
+  const potatoCurrent =
+    active.find((p) => p.id === state.potato.currentTurnParticipantId) ?? active[0]
+  const potatoChampion = state.potato.championParticipantId
+    ? state.participants.find((p) => p.id === state.potato.championParticipantId)
+    : null
+  const potatoPct = Math.min(
+    100,
+    Math.round((state.potato.turnScore / Math.max(1, state.potato.roundGoal)) * 100),
+  )
+
+  const titles: Record<EventName, string> = {
+    Activaciones: 'Activaciones',
+    VS: 'VS · Duelo 1 contra 1',
+    'Multi PK': `Multi PK · ${active.length} participantes`,
+    Equipos: `Equipos · ${cfg.teamCount} grupos`,
+    Metas: `Metas · ${state.goals.mode === 'escenario' ? 'Modo escenario' : 'Modo libre'}`,
+    'Papa Quemada': `Papa Quemada · Ronda ${state.potato.currentRound}`,
+  }
+
+  return (
+    <>
+      <div className="page-heading compact">
+        <div>
+          <p className="eyebrow">Operación · {mode}</p>
+          <h1>{titles[mode]}</h1>
+          <p>Widget, participantes, tiempo editable y puntajes sincronizados en tiempo real.</p>
+        </div>
+        <div className="heading-actions">
+          <Button icon="users" onClick={onEditParticipants}>
+            Editar participantes ({active.length})
+          </Button>
+          {active[0] && (
+            <Button icon="edit" onClick={() => onAdjust(active[0])}>
+              Ajuste manual
+            </Button>
+          )}
+          {isActive ? (
+            <span className="live-pill">EN CURSO</span>
+          ) : (
+            <Button tone="primary" onClick={onActivate}>
+              Activar competencia
+            </Button>
+          )}
+        </div>
+      </div>
+
+      <ObsUrl event={mode} />
+
+      <div className="competition-grid">
+        <section className={`panel game-control game-${mode.toLowerCase().replaceAll(' ', '-')}`}>
+          {mode === 'VS' && vsLeft && vsRight && (
+            <>
+              <EditableTimer
+                label={`TIEMPO DE RONDA · RONDA ${timer.round}`}
+                timer={timer}
+                variant="center"
+                onUpdateSeconds={(sec, alsoDef) => onUpdateTimerSeconds('VS', sec, alsoDef)}
+                onSaveDefaultDuration={(dur) => onUpdateDefaultDuration('VS', dur)}
+              />
+
+              <div className="vs-selectors">
+                <label>
+                  <span>Competidor 1</span>
+                  <select
+                    value={vsLeft.id}
+                    onChange={(e) => onSetVsCompetitor('left', Number(e.target.value))}
+                  >
+                    {active.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.user})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  <span>Competidor 2</span>
+                  <select
+                    value={vsRight.id}
+                    onChange={(e) => onSetVsCompetitor('right', Number(e.target.value))}
+                  >
+                    {active.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.user})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <div className="vs-widget">
+                <div className="wins-stack">
+                  <button
+                    type="button"
+                    className="person-adjust"
+                    onClick={() => onAdjust(vsLeft)}
+                    title="Clic para ajustar puntaje de este participante"
+                  >
+                    <WidgetPerson person={vsLeft} rank={vsMetrics.leader === 'left' ? 1 : 2} />
+                  </button>
+                  <span>
+                    {vsLeft.wins} {vsLeft.wins === 1 ? 'win' : 'wins'} ·{' '}
+                    {Math.floor(vsLeft.wins / Math.max(1, cfg.extraLifeWinsThreshold))} vida extra
+                  </span>
+                  <div className="wins-mini-controls">
+                    <button type="button" onClick={() => onAdjustWins(vsLeft.id, -1)}>
+                      -1 win
+                    </button>
+                    <button type="button" onClick={() => onAdjustWins(vsLeft.id, 1)}>
+                      +1 win
+                    </button>
+                  </div>
+                </div>
+
+                <div className="vs-center">
+                  <b>VS</b>
+                  <span>
+                    {vsMetrics.leftPercent}% <i /> {vsMetrics.rightPercent}%
+                  </span>
+                  <small>
+                    {vsMetrics.diff === 0
+                      ? 'Empate en puntos'
+                      : `Diferencia · ${vsMetrics.diff.toLocaleString('es-CO')} pts`}
+                  </small>
+                  <em>
+                    {mech.multiplierGiftProgress} / {mech.multiplierTargetGifts}
+                  </em>
+                </div>
+
+                <div className="wins-stack">
+                  <button
+                    type="button"
+                    className="person-adjust"
+                    onClick={() => onAdjust(vsRight)}
+                    title="Clic para ajustar puntaje de este participante"
+                  >
+                    <WidgetPerson person={vsRight} rank={vsMetrics.leader === 'right' ? 1 : 2} />
+                  </button>
+                  <span>
+                    {vsRight.wins} {vsRight.wins === 1 ? 'win' : 'wins'} ·{' '}
+                    {Math.floor(vsRight.wins / Math.max(1, cfg.extraLifeWinsThreshold))} vida extra
+                  </span>
+                  <div className="wins-mini-controls">
+                    <button type="button" onClick={() => onAdjustWins(vsRight.id, -1)}>
+                      -1 win
+                    </button>
+                    <button type="button" onClick={() => onAdjustWins(vsRight.id, 1)}>
+                      +1 win
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="split-score">
+                <span style={{ width: `${vsMetrics.leftPercent}%` }} />
+                <i style={{ left: `${vsMetrics.leftPercent}%` }} />
+              </div>
+
+              <div className="revancha-row">
+                <Button icon="trophy" disabled={!isActive || !cfg.revanchaEnabled} onClick={onVsRematch}>
+                  Revancha ({state.vs.revanchasCount})
+                </Button>
+                <span>
+                  Vida extra al alcanzar {cfg.extraLifeWinsThreshold} wins · clic en cada tarjeta para ajustar puntos
+                </span>
+              </div>
+
+              <GameControls
+                event="VS"
+                isActive={isActive}
+                status={timer.status}
+                mech={mech}
+                onTimerControl={onTimerControl}
+                onToggleFog={onToggleFog}
+                onToggleFreeze={onToggleFreeze}
+                onActivateMultiplier={onActivateMultiplier}
+              />
+            </>
+          )}
+
+          {mode === 'Multi PK' && (
+            <>
+              <div className="game-toolbar">
+                <div className="round-timer-group">
+                  <EditableTimer
+                    label={`RONDA ${timer.round}`}
+                    timer={timer}
+                    variant="small"
+                    onUpdateSeconds={(sec, alsoDef) => onUpdateTimerSeconds('Multi PK', sec, alsoDef)}
+                    onSaveDefaultDuration={(dur) => onUpdateDefaultDuration('Multi PK', dur)}
+                  />
+                  <div className="round-stepper">
+                    <button type="button" onClick={() => onChangeRound('Multi PK', -1)}>
+                      - Ronda
+                    </button>
+                    <button type="button" onClick={() => onChangeRound('Multi PK', 1)}>
+                      + Ronda
+                    </button>
+                  </div>
+                </div>
+                <div className="appearance-picker">
+                  <span>Apariencia</span>
+                  {(['Coronas', 'Minimalista', 'Cristal'] as WidgetStyle[]).map((style) => (
+                    <button
+                      type="button"
+                      key={style}
+                      className={obsCfg.style === style ? 'active' : ''}
+                      onClick={() => onSetWidgetStyle('Multi PK', style)}
+                    >
+                      {style}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="multi-people">
+                {sortedActive.slice(0, 12).map((p, i) => (
+                  <button
+                    type="button"
+                    className="person-adjust"
+                    key={p.id}
+                    onClick={() => onAdjust(p)}
+                  >
+                    <WidgetPerson person={p} rank={i + 1} />
+                  </button>
+                ))}
+              </div>
+
+              <div className="segmented-score">
+                {sortedActive.slice(0, 6).map((p, i) => {
+                  const top6Total = sortedActive.slice(0, 6).reduce((acc, item) => acc + item.score, 0)
+                  const widthPct =
+                    top6Total > 0
+                      ? Math.max(8, (p.score / top6Total) * 100)
+                      : 100 / Math.max(1, Math.min(6, sortedActive.length))
+                  return (
+                    <span
+                      key={p.id}
+                      className={`segment-${i % 6}`}
+                      style={{ width: `${widthPct}%` }}
+                      title={`${p.name}: ${p.score.toLocaleString('es-CO')} pts`}
+                    >
+                      {p.name.slice(0, 4)} · {Math.round(widthPct)}%
+                    </span>
+                  )
+                })}
+              </div>
+
+              <GameControls
+                event="Multi PK"
+                isActive={isActive}
+                status={timer.status}
+                mech={mech}
+                onTimerControl={onTimerControl}
+                onToggleFog={onToggleFog}
+                onToggleFreeze={onToggleFreeze}
+                onActivateMultiplier={onActivateMultiplier}
+              />
+            </>
+          )}
+
+          {mode === 'Equipos' && (
+            <>
+              <div className="team-top-bar">
+                <div className="team-scorebar">
+                  {teamsData.map((t, idx) => {
+                    const pct =
+                      teamsGrandTotal > 0
+                        ? Math.round((t.score / teamsGrandTotal) * 100)
+                        : Math.round(100 / teamsData.length)
+                    const bg = idx === 0 ? '#db2777' : idx === 1 ? '#2563eb' : '#7c3aed'
+                    return (
+                      <span key={t.id} style={{ width: `${Math.max(15, pct)}%`, background: bg }}>
+                        {t.label.replace('Equipo ', '')} · {pct}%
+                      </span>
+                    )
+                  })}
+                </div>
+                <EditableTimer
+                  label="TIEMPO DE RONDA"
+                  timer={timer}
+                  variant="small"
+                  onUpdateSeconds={(sec, alsoDef) => onUpdateTimerSeconds('Equipos', sec, alsoDef)}
+                  onSaveDefaultDuration={(dur) => onUpdateDefaultDuration('Equipos', dur)}
+                />
+              </div>
+
+              <div className="team-controls-inline">
+                <span>Equipos activos:</span>
+                <button
+                  type="button"
+                  className={cfg.teamCount === 2 ? 'active' : ''}
+                  onClick={() => onUpdateConfig('Equipos', { teamCount: 2 })}
+                >
+                  2 equipos
+                </button>
+                <button
+                  type="button"
+                  className={cfg.teamCount === 3 ? 'active' : ''}
+                  onClick={() => onUpdateConfig('Equipos', { teamCount: 3 })}
+                >
+                  3 equipos
+                </button>
+                <small>Clic en el badge de equipo de un participante para moverlo</small>
+              </div>
+
+              <div className="team-grid" style={{ gridTemplateColumns: `repeat(${teamsData.length}, 1fr)` }}>
+                {teamsData.map((team, index) => (
+                  <div className={`team-card team-${index}`} key={team.id}>
+                    <h3>
+                      <Icon name="trophy" size={12} />
+                      {team.label}
+                      <span>{team.wins} wins</span>
+                      <b>{team.score.toLocaleString('es-CO')} pts</b>
+                    </h3>
+                    <div>
+                      {team.members.map((p) => (
+                        <div className="team-member-box" key={p.id}>
+                          <button
+                            type="button"
+                            className="person-adjust"
+                            onClick={() => onAdjust(p)}
+                          >
+                            <WidgetPerson person={p} />
+                          </button>
+                          <div className="team-member-actions">
+                            <button type="button" onClick={() => onCycleTeam(p.id)}>
+                              Cambiar equipo
+                            </button>
+                            <button type="button" onClick={() => onAdjustWins(p.id, 1)}>
+                              +1 win
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <GameControls
+                event="Equipos"
+                isActive={isActive}
+                status={timer.status}
+                mech={mech}
+                onTimerControl={onTimerControl}
+                onToggleFog={onToggleFog}
+                onToggleFreeze={onToggleFreeze}
+                onActivateMultiplier={onActivateMultiplier}
+              />
+            </>
+          )}
+
+          {mode === 'Metas' && (
+            <>
+              <div className="goal-mode">
+                <button
+                  type="button"
+                  className={state.goals.mode === 'libre' ? 'active' : ''}
+                  onClick={() => onUpdateGoals({ mode: 'libre' })}
+                >
+                  Libre · 5k / 7k / 10k / 25k
+                </button>
+                <button
+                  type="button"
+                  className={state.goals.mode === 'escenario' ? 'active' : ''}
+                  onClick={() => onUpdateGoals({ mode: 'escenario' })}
+                >
+                  Escenario · Lv1 → Lv2 → Lv3 → Fevertime ∞
+                </button>
+              </div>
+
+              {state.goals.mode === 'libre' && (
+                <div className="goal-presets-bar">
+                  {[5000, 7000, 10000, 25000].map((val) => (
+                    <button
+                      type="button"
+                      key={val}
+                      className={state.goals.libreTarget === val ? 'active' : ''}
+                      onClick={() => {
+                        onUpdateGoals({ libreTarget: val })
+                        setCustomGoalInput(String(val))
+                      }}
+                    >
+                      {(val / 1000).toFixed(0)}k
+                    </button>
+                  ))}
+                  <div className="custom-goal-input">
+                    <input
+                      type="number"
+                      min={100}
+                      value={customGoalInput}
+                      onChange={(e) => setCustomGoalInput(e.target.value)}
+                      placeholder="Meta manual"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const parsed = Math.max(100, Number(customGoalInput) || 5000)
+                        onUpdateGoals({ libreTarget: parsed })
+                      }}
+                    >
+                      Fijar meta
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="goal-layout">
+                <div className="goal-person">
+                  <span>REPRESENTANTE</span>
+                  {goalRep && (
+                    <button
+                      type="button"
+                      className="person-adjust"
+                      onClick={() => onAdjust(goalRep)}
+                    >
+                      <Avatar person={goalRep} size={82} />
+                    </button>
+                  )}
+                  <select
+                    aria-label="Seleccionar representante de Metas"
+                    className="goal-rep-select"
+                    value={goalRep?.id ?? 1}
+                    onChange={(e) => onUpdateGoals({ representativeId: Number(e.target.value) })}
+                  >
+                    {active.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                  <b>{(goalRep?.score ?? 0).toLocaleString('es-CO')} pts</b>
+                </div>
+
+                <div className="goal-main">
+                  <EditableTimer
+                    label={`${goalProgress.label} · TIEMPO RESTANTE`}
+                    timer={timer}
+                    variant="horizontal"
+                    onUpdateSeconds={(sec, alsoDef) => onUpdateTimerSeconds('Metas', sec, alsoDef)}
+                    onSaveDefaultDuration={(dur) => onUpdateDefaultDuration('Metas', dur)}
+                  />
+
+                  <div className="goal-extra-time">
+                    <span>Tiempo extra al completar nivel:</span>
+                    {[15, 30, 60].map((sec) => (
+                      <button
+                        type="button"
+                        key={sec}
+                        className={cfg.extraTimeSeconds === sec ? 'active' : ''}
+                        onClick={() => onUpdateConfig('Metas', { extraTimeSeconds: sec })}
+                      >
+                        +{sec}s
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="goal-copy">
+                    <span>
+                      {state.goals.mode === 'escenario'
+                        ? `Meta progresiva · +${cfg.extraTimeSeconds} s al completar`
+                        : 'Meta libre directa'}
+                    </span>
+                    <strong>
+                      {(goalRep?.score ?? 0).toLocaleString('es-CO')} /{' '}
+                      {goalProgress.target.toLocaleString('es-CO')} pts ({goalProgress.percent}%)
+                    </strong>
+                  </div>
+
+                  <div className="thick-progress">
+                    <span style={{ width: `${goalProgress.percent}%` }} />
+                  </div>
+
+                  <div className="boost-row">
+                    <button type="button" disabled={!isActive} onClick={() => onActivateMultiplier('Metas')}>
+                      x{mech.multiplierFactor} · {mech.multiplierTargetGifts} regalos
+                    </button>
+                    {state.goals.mode === 'escenario' && state.goals.scenarioLevel < 4 && (
+                      <button type="button" onClick={onAdvanceGoalLevel}>
+                        Completar nivel (+{cfg.extraTimeSeconds}s)
+                      </button>
+                    )}
+                    <span>{goalProgress.nextLabel}</span>
+                  </div>
+
+                  <div className="goal-result">
+                    <span>TOP MVP</span>
+                    {goalRep && <Avatar person={goalRep} size={30} />}
+                    <strong>
+                      {topMvp.donor} · {topMvp.points.toLocaleString('es-CO')} pts
+                    </strong>
+                    <b>{goalProgress.completed ? 'WIN' : `${goalProgress.percent}%`}</b>
+                  </div>
+                </div>
+              </div>
+
+              <GameControls
+                event="Metas"
+                isActive={isActive}
+                status={timer.status}
+                mech={mech}
+                onTimerControl={onTimerControl}
+                onToggleFog={onToggleFog}
+                onToggleFreeze={onToggleFreeze}
+                onActivateMultiplier={onActivateMultiplier}
+              />
+            </>
+          )}
+
+          {mode === 'Papa Quemada' && (
+            <>
+              <div className="potato-heading-bar">
+                <div className="potato-heading">
+                  <span>
+                    TURNO ACTUAL · RONDA {state.potato.currentRound} · META AUTOMÁTICA{' '}
+                    {state.potato.roundGoal}
+                  </span>
+                  <strong>
+                    {potatoChampion
+                      ? `Campeón/a: ${potatoChampion.name}`
+                      : `Turno de ${potatoCurrent?.name ?? '—'}`}
+                  </strong>
+                </div>
+                <EditableTimer
+                  label="TIEMPO DE TURNO"
+                  timer={timer}
+                  variant="small"
+                  onUpdateSeconds={(sec, alsoDef) =>
+                    onUpdateTimerSeconds('Papa Quemada', sec, alsoDef)
+                  }
+                  onSaveDefaultDuration={(dur) => onUpdateDefaultDuration('Papa Quemada', dur)}
+                />
+              </div>
+
+              <div className="potato-people">
+                {active.slice(0, 10).map((p) => {
+                  const isCurrent = potatoCurrent?.id === p.id && !potatoChampion
+                  const isEliminated = p.potatoStatus === 'eliminado'
+                  return (
+                    <div
+                      key={p.id}
+                      className={`${isCurrent ? 'current' : ''} ${isEliminated ? 'eliminated-card' : ''}`}
+                    >
+                      {isCurrent && <span className="turn-marker" />}
+                      <button
+                        type="button"
+                        className="person-adjust"
+                        onClick={() => onAdjust(p)}
+                      >
+                        <WidgetPerson person={p} muted={!isCurrent} />
+                      </button>
+                      <small>
+                        {p.potatoStatus === 'eliminado'
+                          ? 'ELIMINADO'
+                          : p.potatoStatus === 'salvado'
+                            ? 'SALVADO'
+                            : isCurrent
+                              ? 'EN TURNO'
+                              : 'EN ESPERA'}
+                      </small>
+                      {!isEliminated && !potatoChampion && (
+                        <button
+                          type="button"
+                          className="potato-set-turn"
+                          onClick={() => onPotatoAction('setTurn', p.id)}
+                        >
+                          Dar turno
+                        </button>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+
+              <div className="potato-goal">
+                <div>
+                  <span>
+                    Ronda {state.potato.currentRound} · siguiente meta{' '}
+                    {state.potato.roundGoal + cfg.potatoStepGoal}
+                  </span>
+                  <strong>
+                    {state.potato.turnScore} / {state.potato.roundGoal} pts
+                  </strong>
+                </div>
+                <div className="thick-progress">
+                  <span style={{ width: `${potatoPct}%` }} />
+                </div>
+                <b>{timer.remainingSeconds}s</b>
+              </div>
+
+              <div className="players-mini">
+                {active.map((p) => (
+                  <span
+                    key={p.id}
+                    className={
+                      p.potatoStatus === 'salvado'
+                        ? 'saved'
+                        : p.potatoStatus === 'eliminado'
+                          ? 'eliminated'
+                          : ''
+                    }
+                  >
+                    {p.name} ·{' '}
+                    {p.potatoStatus === 'salvado'
+                      ? 'Salvado'
+                      : p.potatoStatus === 'eliminado'
+                        ? 'Eliminado'
+                        : potatoCurrent?.id === p.id
+                          ? 'En juego'
+                          : 'En espera'}
+                  </span>
+                ))}
+              </div>
+
+              <div className="champion-preview">
+                <Icon name="trophy" />
+                <div>
+                  <span>{potatoChampion ? 'CAMPEÓN/A DECLARADO' : 'FINAL AUTOMÁTICA'}</span>
+                  <strong>
+                    {potatoChampion
+                      ? `${potatoChampion.name} ganó la partida · MVP: ${topMvp.donor} (${topMvp.points.toLocaleString('es-CO')} pts)`
+                      : 'Al quedar uno se mostrará Campeón/a, MVP y reinicio listo'}
+                  </strong>
+                </div>
+              </div>
+
+              <div className="control-buttons compact-controls">
+                <Button
+                  disabled={!isActive}
+                  onClick={() =>
+                    onTimerControl(
+                      'Papa Quemada',
+                      timer.status === 'running' ? 'paused' : 'running',
+                    )
+                  }
+                >
+                  {timer.status === 'running' ? 'Pausar' : 'Iniciar'}
+                </Button>
+                <Button
+                  disabled={!isActive || Boolean(potatoChampion)}
+                  onClick={() => onPotatoAction('save')}
+                >
+                  Marcar salvado
+                </Button>
+                <Button
+                  tone="primary"
+                  disabled={!isActive || Boolean(potatoChampion)}
+                  onClick={() => onPotatoAction('next')}
+                >
+                  Siguiente turno
+                </Button>
+                <Button
+                  tone="danger"
+                  disabled={!isActive || Boolean(potatoChampion)}
+                  onClick={() => onPotatoAction('eliminate')}
+                >
+                  Eliminar
+                </Button>
+                <Button onClick={() => onPotatoAction('reset')}>Nueva partida</Button>
+              </div>
+            </>
+          )}
+        </section>
+
+        <aside className="competition-side">
+          <section className="panel detail-card">
+            <div className="panel-head">
+              <div>
+                <h2>Detalle de ronda</h2>
+                <p>
+                  {mode} · Ronda {timer.round}
+                </p>
+              </div>
+              <span className={isActive ? 'live-pill' : 'inactive-pill'}>
+                {isActive ? 'EN CURSO' : 'NO ACTIVA'}
+              </span>
+            </div>
+            <div className="detail-stats">
+              <div>
+                <span>Participantes</span>
+                <strong>{active.length}</strong>
+              </div>
+              <div>
+                <span>Regalos</span>
+                <strong>{state.giftEvents.length}</strong>
+              </div>
+              <div>
+                <span>Total</span>
+                <strong>{totalScore.toLocaleString('es-CO')} pts</strong>
+              </div>
+            </div>
+          </section>
+
+          <details className="panel ranking-card" open>
+            <summary>
+              Clasificación en vivo <span>Colapsar</span>
+            </summary>
+            {sortedActive.slice(0, 8).map((p, i) => (
+              <button
+                type="button"
+                className="ranking-row"
+                key={p.id}
+                onClick={() => onAdjust(p)}
+              >
+                <span className={`place place-${i + 1}`}>{i + 1}</span>
+                <Avatar person={p} size={34} />
+                <strong>{p.name}</strong>
+                <span>{p.score.toLocaleString('es-CO')} pts</span>
+              </button>
+            ))}
+          </details>
+        </aside>
+      </div>
+    </>
+  )
+}

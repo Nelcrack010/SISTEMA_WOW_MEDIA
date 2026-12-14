@@ -1,121 +1,1206 @@
 'use client'
 
+import { useEffect, useMemo, useRef, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
-import { useMemo, useState, useTransition, type ReactNode } from 'react'
 import { logoutAction } from '@/app/(frontend)/actions'
+import {
+  EVENT_NAMES,
+  TIKTOK_ROOMS,
+  createInitialLiveState,
+  formatClock,
+} from '@/lib/wowmedia-defaults'
+import type {
+  DashboardUser,
+  EventConfigItem,
+  EventName,
+  GiftCatalogItem,
+  ManagedUser,
+  ObsWidgetConfig,
+  Participant,
+  Tab,
+  TeamId,
+  TimerStatus,
+  WidgetStyle,
+  WowmediaLiveState,
+} from '@/types/wowmedia'
+import { ActivationsView } from './dashboard/ActivationsView'
+import { CompetitionView } from './dashboard/CompetitionView'
+import { ConfigurationView } from './dashboard/ConfigurationView'
+import {
+  AdjustmentPanel,
+  GiftCatalogDrawer,
+  ParticipantDrawer,
+  RegisterGiftModal,
+} from './dashboard/Drawers'
+import { ReportsView } from './dashboard/ReportsView'
+import { UserView } from './dashboard/UserView'
+import { WidgetsView } from './dashboard/WidgetsView'
+import { Button, Icon, type IconName } from './dashboard/ui'
 
-type Tab = 'En vivo' | 'Configuración' | 'Widgets OBS' | 'Reportes' | 'Usuario'
-type Role = 'administrador' | 'operador'
-type EventName = 'Activaciones' | 'VS' | 'Multi PK' | 'Equipos' | 'Metas' | 'Papa Quemada'
-type IconName = 'live' | 'trophy' | 'settings' | 'monitor' | 'report' | 'search' | 'play' | 'plus' | 'more' | 'gift' | 'copy' | 'download' | 'calendar' | 'users' | 'clock' | 'diamond' | 'link' | 'chevron' | 'edit' | 'fog' | 'snow'
-type Participant = { id: number; name: string; user: string; gift: string; score: number; active: boolean }
-type DashboardUser = { name: string; username?: string | null; email?: string | null; role: Role }
-type ManagedUser = { id: string; name: string; username?: string | null; email?: string | null; role?: Role | null }
+const TABS: { name: Tab; icon: IconName }[] = [
+  { name: 'En vivo', icon: 'live' },
+  { name: 'Configuración', icon: 'settings' },
+  { name: 'Widgets OBS', icon: 'monitor' },
+  { name: 'Reportes', icon: 'report' },
+  { name: 'Usuario', icon: 'users' },
+]
 
-const eventNames: EventName[] = ['Activaciones', 'VS', 'Multi PK', 'Equipos', 'Metas', 'Papa Quemada']
-const obsSlugs: Record<EventName, string> = { Activaciones: 'activaciones-a84f', VS: 'vs-7c21', 'Multi PK': 'multi-pk-b902', Equipos: 'equipos-35de', Metas: 'metas-6a17', 'Papa Quemada': 'papa-quemada-4fd8' }
-const initialParticipants: Participant[] = [
-  ['Antua', '@antua.oficial', 'León', 14920], ['Nico', '@nico.enlive', 'Galaxia', 12480], ['Xiomara', '@xiomara.tv', 'Rosa', 8750],
-  ['Victoria', '@victoriawow', 'Perfume', 6320], ['Valeria', '@valeria.live', 'Confeti', 5940], ['Camila', '@camila.wow', 'Corazón', 4810],
-].map(([name, user, gift, score], id) => ({ id: id + 1, name: String(name), user: String(user), gift: String(gift), score: Number(score), active: true }))
+/**
+ * Panel principal de WOWMEDIA LIVE con persistencia SQLite y sincronización en tiempo real hacia OBS.
+ */
+export default function WowmediaDashboard({
+  user,
+  managedUsers,
+  initialState,
+}: {
+  user: DashboardUser
+  managedUsers: ManagedUser[]
+  initialState: WowmediaLiveState
+}) {
+  const router = useRouter()
+  const [isLoggingOut, startLogout] = useTransition()
+  const [tab, setTab] = useState<Tab>('En vivo')
+  const [state, setState] = useState<WowmediaLiveState>(initialState)
+  const [pendingEvent, setPendingEvent] = useState<EventName | null>(null)
+  const [adjusting, setAdjusting] = useState<Participant | null>(null)
+  const [editingParticipants, setEditingParticipants] = useState(false)
+  const [editingCatalog, setEditingCatalog] = useState(false)
+  const [registeringGift, setRegisteringGift] = useState(false)
+  const [toastMessage, setToastMessage] = useState<string | null>(null)
+  const [syncStatus, setSyncStatus] = useState<'saved' | 'saving' | 'error'>('saved')
 
-function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
-  const paths: Record<IconName, ReactNode> = {
-    live: <><path d="M8 15a5 5 0 0 1 0-6M5 18a9 9 0 0 1 0-12M16 9a5 5 0 0 1 0 6M19 6a9 9 0 0 1 0 12"/><circle cx="12" cy="12" r="2"/></>,
-    trophy: <><path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0V4Z"/><path d="M7 6H4v2a4 4 0 0 0 4 4M17 6h3v2a4 4 0 0 1-4 4"/></>,
-    settings: <><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1l2-1.5-2-3.4-2.4 1A8 8 0 0 0 15 6l-.3-2.6h-4L10.4 6A8 8 0 0 0 9 7L6.6 6 4.5 9.5 6.6 11a7 7 0 0 0 0 2l-2 1.5 2 3.4 2.4-1A8 8 0 0 0 10.5 18l.3 2.6h4L15 18a8 8 0 0 0 1.5-1l2.4 1 2-3.5-2-1.5a7 7 0 0 0 .1-1Z"/></>,
-    monitor: <><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></>, report: <path d="M4 19V9M10 19V5M16 19v-7M22 19H2"/>,
-    search: <><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></>, play: <path d="m9 7 8 5-8 5V7Z"/>, plus: <path d="M12 5v14M5 12h14"/>,
-    more: <><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></>, gift: <><rect x="3" y="8" width="18" height="13" rx="2"/><path d="M12 8v13M3 12h18M7.5 8C5 8 4 6.8 4 5.5S5 3 6.5 3C9 3 12 8 12 8M16.5 8C19 8 20 6.8 20 5.5S19 3 17.5 3C15 3 12 8 12 8"/></>,
-    copy: <><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></>, download: <><path d="M12 3v12M7 10l5 5 5-5"/><path d="M5 21h14"/></>,
-    calendar: <><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></>, users: <><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></>,
-    clock: <><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>, diamond: <><path d="m12 21 9-10-4-6H7l-4 6 9 10ZM3 11h18"/></>, link: <><path d="M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1.2 1.2"/><path d="M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1.2-1.2"/></>,
-    chevron: <path d="m9 18 6-6-6-6"/>, edit: <><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></>, fog: <path d="M4 8h11M2 12h18M7 16h13"/>, snow: <><path d="M12 2v20M4 7l16 10M20 7 4 17M8 4l4 3 4-3M8 20l4-3 4 3"/></>,
+  const isFirstRender = useRef(true)
+  const lastSavedJson = useRef(JSON.stringify(initialState))
+  const channelRef = useRef<BroadcastChannel | null>(null)
+
+  const visibleTabs = useMemo(
+    () => TABS.filter((t) => user.role === 'administrador' || t.name !== 'Reportes'),
+    [user.role],
+  )
+
+  const selectedActive = state.selectedEvent === state.activeEvent
+
+  function showToast(msg: string) {
+    setToastMessage(msg)
+    window.setTimeout(() => {
+      setToastMessage((curr) => (curr === msg ? null : curr))
+    }, 2800)
   }
-  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>
-}
 
-function Avatar({ person, size = 40 }: { person: Pick<Participant, 'name' | 'id'>; size?: number }) {
-  const colors = ['#EDE9FE','#DBEAFE','#FCE7F3','#DCFCE7','#FEF3C7','#FFE4E6']
-  return <div className="avatar" style={{ width: size, height: size, background: colors[(person.id - 1) % colors.length] }}>{person.name.slice(0,2).toUpperCase()}</div>
-}
-function Button({ children, tone = 'default', icon, onClick, disabled = false }: { children: ReactNode; tone?: 'default' | 'primary' | 'danger'; icon?: IconName; onClick?: () => void; disabled?: boolean }) {
-  return <button type="button" className={`btn btn-${tone}`} onClick={onClick} disabled={disabled}>{icon && <Icon name={icon} size={15}/>} {children}</button>
-}
-function ObsUrl({ event }: { event: EventName }) {
-  const [copied, setCopied] = useState(false)
-  const url = `https://live.wowmedia.co/obs/${obsSlugs[event]}`
-  return <div className="event-obs"><span><Icon name="link" size={14}/><span><small>URL OBS independiente</small><strong>{url}</strong></span></span><Button icon="copy" onClick={() => { void navigator.clipboard?.writeText(url); setCopied(true) }}>{copied ? 'Copiada' : 'Copiar'}</Button></div>
-}
-function WidgetPerson({ person, rank, muted = false }: { person: Participant; rank?: number; muted?: boolean }) {
-  return <div className={`widget-person ${muted ? 'muted' : ''}`}>{rank && <span className="widget-rank"><Icon name="trophy" size={10}/>{rank}</span>}<Avatar person={person} size={48}/><strong>{person.name}</strong><small>{person.user}</small><span><Icon name="gift" size={12}/>{person.gift}</span><b>{person.score.toLocaleString('es-CO')} pts</b></div>
-}
+  // Inicializar BroadcastChannel para reflejo inmediato en ventanas OBS locales
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return
+    const channel = new BroadcastChannel('wowmedia-live')
+    channelRef.current = channel
+    return () => {
+      channel.close()
+      channelRef.current = null
+    }
+  }, [])
 
-function AdjustmentPanel({ participant, onClose, onApply }: { participant: Participant; onClose: () => void; onApply: (delta: number) => void }) {
-  const [amount, setAmount] = useState('100')
-  return <div className="drawer-backdrop" onMouseDown={onClose}><aside className="side-drawer" onMouseDown={e => e.stopPropagation()}><div className="drawer-head"><div><span>AJUSTE EN VIVO</span><h2>{participant.name}</h2><p>{participant.user} · {participant.score.toLocaleString('es-CO')} puntos actuales</p></div><button onClick={onClose}>Cerrar</button></div><div className="adjust-profile"><Avatar person={participant} size={54}/><div><strong>Modificar puntaje</strong><span>El cambio se reflejará en el widget OBS inmediatamente.</span></div></div><label className="drawer-field">Cantidad de puntos<input type="number" min="1" value={amount} onChange={e => setAmount(e.target.value)}/></label><label className="drawer-field">Motivo<select defaultValue="correccion"><option value="correccion">Corrección operativa</option><option value="regalo">Regalo no detectado</option><option value="penalizacion">Penalización</option></select></label><div className="drawer-actions"><Button tone="danger" onClick={() => onApply(-Math.abs(Number(amount) || 0))}>Restar puntos</Button><Button tone="primary" onClick={() => onApply(Math.abs(Number(amount) || 0))}>Sumar puntos</Button></div></aside></div>
-}
+  // Emitir BroadcastChannel al instante y guardar cambios en SQLite con debounce
+  useEffect(() => {
+    if (isFirstRender.current) {
+      isFirstRender.current = false
+      return
+    }
 
-function ParticipantDrawer({ participants, onClose, onToggle, onAdd }: { participants: Participant[]; onClose: () => void; onToggle: (id:number) => void; onAdd: (user:string) => void }) {
-  const [user, setUser] = useState('@')
-  return <div className="drawer-backdrop" onMouseDown={onClose}><aside className="side-drawer participant-drawer" onMouseDown={e => e.stopPropagation()}><div className="drawer-head"><div><span>EDICIÓN EN VIVO</span><h2>Participantes</h2><p>52 configurados · cambios sin reiniciar puntos ni recolección</p></div><button onClick={onClose}>Cerrar</button></div><div className="inline-add"><input value={user} onChange={e => setUser(e.target.value.startsWith('@') ? e.target.value : `@${e.target.value}`)} placeholder="@usuario de TikTok"/><Button tone="primary" icon="plus" onClick={() => { onAdd(user); setUser('@') }}>Agregar</Button></div><div className="participant-scroll">{participants.map(p => <div className={`participant-admin-row ${p.active ? '' : 'is-paused'}`} key={p.id}><Avatar person={p}/><div><strong>{p.name}</strong><span>{p.user} · {p.score.toLocaleString('es-CO')} pts</span></div><button onClick={() => onToggle(p.id)}>{p.active ? 'Baja temporal' : 'Reingresar'}</button></div>)}{Array.from({length:46},(_,i) => <div className="participant-admin-row compact" key={i+7}><span className="list-index">{i+7}</span><div><strong>{['Mariana','José','Luz','Mateo'][i%4]} {i+7}</strong><span>@talento{String(i+7).padStart(2,'0')} · Vinculado</span></div><button>Baja temporal</button></div>)}</div></aside></div>
-}
+    channelRef.current?.postMessage({ state })
 
-function GameControls({ isActive, multiplier = 'x2' }: { isActive: boolean; multiplier?: string }) {
-  const [fog, setFog] = useState(false); const [frozen, setFrozen] = useState(false)
-  return <><div className="mechanics-row"><button className={fog?'enabled':''} onClick={()=>setFog(!fog)} disabled={!isActive}><Icon name="fog"/>Niebla</button><button className={frozen?'enabled':''} onClick={()=>setFrozen(!frozen)} disabled={!isActive}><Icon name="snow"/>Congelados</button><span>{fog ? 'Niebla activa' : frozen ? 'Marcador congelado' : 'Efectos listos'}</span></div><div className="control-buttons compact-controls"><Button disabled={!isActive}>Listo</Button><Button tone="primary" icon="play" disabled={!isActive}>Iniciar</Button><Button disabled={!isActive}>Pausar</Button><Button tone="danger" disabled={!isActive}>Terminar</Button></div><div className="multiplier-module"><div><span className="multiplier-badge">{multiplier}</span><div><strong>Multiplicador por regalos</strong><small>10 segundos · activación manual</small></div></div><div className="gift-progress"><Icon name="gift" size={15}/><div><span/></div><strong>0 / 100</strong></div><Button disabled={!isActive}>Activar {multiplier}</Button></div></>
-}
+    const serialized = JSON.stringify(state)
+    if (serialized === lastSavedJson.current) return
 
-function CompetitionView({ mode, isActive, participants, onActivate, onAdjust, onEdit }: { mode: EventName; isActive: boolean; participants: Participant[]; onActivate: () => void; onAdjust: (p:Participant)=>void; onEdit:()=>void }) {
-  const active = participants.filter(p=>p.active)
-  const titles: Record<EventName,string> = { Activaciones:'Activaciones','VS':'VS · Duelo 1 contra 1','Multi PK':`Multi PK · ${active.length} participantes`,Equipos:'Equipos · 3 grupos',Metas:'Metas · Modo escenario','Papa Quemada':'Papa Quemada · Ronda 2' }
-  return <><div className="page-heading compact"><div><p className="eyebrow">Operación · {mode}</p><h1>{titles[mode]}</h1><p>Widget, participantes y puntajes sincronizados en tiempo real.</p></div><div className="heading-actions"><Button icon="users" onClick={onEdit}>Editar participantes</Button><Button icon="edit" onClick={()=>onAdjust(active[0])}>Ajuste manual</Button>{isActive ? <span className="live-pill">EN CURSO</span> : <Button tone="primary" onClick={onActivate}>Activar competencia</Button>}</div></div><ObsUrl event={mode}/><div className="competition-grid"><section className={`panel game-control game-${mode.toLowerCase().replaceAll(' ','-')}`}>
-    {mode === 'VS' && <><div className="game-timer"><span>TIEMPO DE RONDA</span><strong>01:45</strong></div><div className="vs-widget"><div className="wins-stack"><WidgetPerson person={active[0]} rank={1}/><span>2 wins · Vida extra</span></div><div className="vs-center"><b>VS</b><span>54.5% <i/> 45.5%</span><small>Diferencia · 2,440 pts</small><em>0 / 100</em></div><div className="wins-stack"><WidgetPerson person={active[1]} rank={2}/><span>1 win · 0 vidas</span></div></div><div className="split-score"><span/><i/></div><div className="revancha-row"><Button icon="trophy">Revancha</Button><span>Vida extra al alcanzar 3 wins</span></div><GameControls isActive={isActive}/></>}
-    {mode === 'Multi PK' && <><div className="game-toolbar"><div className="game-timer small"><span>RONDA 3</span><strong>01:45</strong></div><div className="appearance-picker"><span>Apariencia</span><button className="active">Coronas</button><button>Minimalista</button><button>Cristal</button></div></div><div className="multi-people">{active.map((p,i)=><button className="person-adjust" key={p.id} onClick={()=>onAdjust(p)}><WidgetPerson person={p} rank={i+1}/></button>)}</div><div className="segmented-score">{active.map((p,i)=><span key={p.id} className={`segment-${i%6}`}>{Math.max(1,active.length-i)}</span>)}</div><GameControls isActive={isActive} multiplier="x3"/></>}
-    {mode === 'Equipos' && <><div className="team-top"><Icon name="gift"/><div className="team-scorebar"><span>Rosa · 42%</span><span>Azul · 34%</span><span>Morado · 24%</span></div><div className="game-timer small"><span>TIEMPO</span><strong>03:28</strong></div></div><div className="team-grid">{[['Equipo Rosa',active.slice(0,2)],['Equipo Azul',active.slice(2,4)],['Equipo Morado',active.slice(4,6)]].map((team,index)=><div className={`team-card team-${index}`} key={team[0] as string}><h3><Icon name="trophy" size={12}/>{team[0] as string}<span>{3-index} wins</span><b>{['18,420','14,920','10,680'][index]} pts</b></h3><div>{(team[1] as Participant[]).map(p=><button className="person-adjust" key={p.id} onClick={()=>onAdjust(p)}><WidgetPerson person={p}/></button>)}</div></div>)}</div><GameControls isActive={isActive}/></>}
-    {mode === 'Metas' && <><div className="goal-mode"><button>Libre · 5k / 7k / 10k / 25k</button><button className="active">Escenario · Lv1 → Lv2 → Lv3 → Fevertime ∞</button></div><div className="goal-layout"><div className="goal-person"><span>REPRESENTANTE</span><Avatar person={active[0]} size={82}/><strong>{active[0].name}</strong><b>6,228 pts</b></div><div className="goal-main"><div className="game-timer horizontal"><span>LV2 · TIEMPO RESTANTE</span><strong>04:18</strong></div><div className="goal-copy"><span>Meta progresiva · +30 s al completar</span><strong>6,228 / 25,000 pts</strong></div><div className="thick-progress"><span/></div><div className="boost-row"><button>x2 · 100 regalos</button><button>x3 · 300 regalos</button><span>PRÓXIMO · LV3</span></div><div className="goal-result"><span>TOP MVP</span><Avatar person={active[4]} size={30}/><strong>@soyluis_27 · 8,900</strong><b>WIN</b></div></div></div><GameControls isActive={isActive} multiplier="x2 / x3"/></>}
-    {mode === 'Papa Quemada' && <><div className="potato-heading"><span>TURNO ACTUAL · RONDA 2 · META AUTOMÁTICA 60</span><strong>Turno de {active[1].name}</strong></div><div className="potato-people">{active.map((p,i)=><div key={p.id} className={i===1?'current':''}>{i===1&&<span className="turn-marker"/>}<WidgetPerson person={p} muted={i!==1}/><small>{i===1?'EN TURNO':'EN ESPERA'}</small></div>)}</div><div className="potato-goal"><div><span>Ronda 2 · siguiente meta 90</span><strong>34 / 60 pts</strong></div><div className="thick-progress"><span/></div><b>18s</b></div><div className="players-mini"><span className="saved">Antua · Salvado</span><span>Nico · En juego</span><span>Xiomara · En espera</span><span className="eliminated">Victoria · Eliminada de próximas rondas</span></div><div className="champion-preview"><Icon name="trophy"/><div><span>FINAL AUTOMÁTICA</span><strong>Al quedar uno se mostrará Campeón/a, MVP y confeti</strong></div></div><div className="control-buttons compact-controls"><Button disabled={!isActive}>Pausar</Button><Button tone="primary" disabled={!isActive}>Siguiente turno</Button><Button tone="danger" disabled={!isActive}>Eliminar</Button></div></>}
-  </section><aside className="competition-side"><section className="panel detail-card"><div className="panel-head"><div><h2>Detalle de ronda</h2><p>{mode} · Ronda 3</p></div><span className={isActive?'live-pill':'inactive-pill'}>{isActive?'EN CURSO':'NO ACTIVA'}</span></div><div className="detail-stats"><div><span>Participantes</span><strong>{active.length}</strong></div><div><span>Regalos</span><strong>128</strong></div><div><span>Total</span><strong>27,400 pts</strong></div></div></section><details className="panel ranking-card" open><summary>Clasificación en vivo <span>Colapsar</span></summary>{active.slice(0,6).map((p,i)=><button className="ranking-row" key={p.id} onClick={()=>onAdjust(p)}><span className={`place place-${i+1}`}>{i+1}</span><Avatar person={p} size={34}/><strong>{p.name}</strong><span>{p.score.toLocaleString('es-CO')} pts</span></button>)}</details></aside></div></>
-}
+    setSyncStatus('saving')
+    const timeout = window.setTimeout(async () => {
+      try {
+        const res = await fetch('/api/wowmedia/state', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ state }),
+        })
+        if (!res.ok) {
+          setSyncStatus('error')
+          return
+        }
+        lastSavedJson.current = serialized
+        setSyncStatus('saved')
+      } catch {
+        setSyncStatus('error')
+      }
+    }, 550)
 
-function ActivationsView({ participants, setParticipants, isActive, onAdjust, onEdit }: { participants:Participant[]; setParticipants:React.Dispatch<React.SetStateAction<Participant[]>>; isActive:boolean; onAdjust:(p:Participant)=>void; onEdit:()=>void }) {
-  const [filter,setFilter]=useState('Todos'); const [query,setQuery]=useState('')
-  const [events,setEvents]=useState([
-    {id:1,user:'@soyluis_27',gift:'León',points:4500,time:'20:41:08',participant:1},{id:2,user:'@marcela.g',gift:'Galaxia',points:2800,time:'20:40:52',participant:2},{id:3,user:'@elparce88',gift:'Rosa x10',points:1000,time:'20:40:31',participant:3},{id:4,user:'@daniela_mx',gift:'Perfume',points:600,time:'20:39:56',participant:4},{id:5,user:'@carlos.pro',gift:'Confeti',points:500,time:'20:39:22',participant:0},
-  ])
-  const visible=events.filter(e=>(filter==='Todos'||(filter==='Vinculado'&&e.participant)||(filter==='Sin vincular'&&!e.participant)||(filter==='Regalos'&&e.gift))&&(e.user.toLowerCase().includes(query.toLowerCase())||e.gift.toLowerCase().includes(query.toLowerCase())))
-  function assign(eventId:number,next:number){const current=events.find(e=>e.id===eventId); if(!current)return; setParticipants(rows=>rows.map(p=>p.id===current.participant?{...p,score:p.score-current.points}:p.id===next?{...p,score:p.score+current.points}:p)); setEvents(rows=>rows.map(e=>e.id===eventId?{...e,participant:next}:e))}
-  const active=participants.filter(p=>p.active)
-  return <><div className="page-heading compact"><div><p className="eyebrow">Operación en vivo</p><h1>Activaciones</h1><p>Regalos, participantes y widget sincronizados en una sola vista.</p></div><div className="heading-actions"><Button icon="users" onClick={onEdit}>Editar participantes (52)</Button><Button icon="gift">Catálogo de regalos</Button></div></div><ObsUrl event="Activaciones"/><section className="panel activation-widget"><div className="widget-caption"><span>WIDGET OBS EN VIVO</span><strong>Corona, perfil, regalo y contador</strong></div><div className="activation-cards">{active.slice(0,4).map((p,i)=><button className="activation-card" key={p.id} onClick={()=>onAdjust(p)}><span className="crown"><Icon name="trophy" size={13}/>{i+1}</span><div className="crowned-avatar"><Avatar person={p} size={54}/><span className="gift-front"><Icon name="gift" size={13}/></span></div><strong>{p.name}</strong><small>{p.user}</small><b>{p.score.toLocaleString('es-CO')} pts</b><em>{p.gift}</em></button>)}</div></section><div className="live-grid"><section className="panel"><div className="panel-head"><div><h2>Participantes activos</h2><p>{active.length} visibles · 52 vinculados</p></div><Button tone="primary" onClick={onEdit}>Gestionar 50+</Button></div><div className="talent-list">{active.slice(0,6).map((p,i)=><div className="talent-row" key={p.id}><span className="rank">{i+1}</span><Avatar person={p}/><div className="talent-name"><strong>{p.name}</strong><span>{p.user}</span></div><div className="gift-tag"><Icon name="gift" size={14}/>{p.gift}</div><div className="score"><strong>{p.score.toLocaleString('es-CO')}</strong><span>puntos</span></div><button className="adjust" onClick={()=>onAdjust(p)}>Ajustar</button></div>)}</div></section><section className="panel gift-log"><div className="panel-head events-head"><div><h2>Registro único de regalos</h2><p>La asignación actualiza puntaje y widget</p></div><div className="search"><Icon name="search" size={16}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Buscar usuario o regalo"/></div></div><div className="quick-filters">{['Todos','Vinculado','Sin vincular','Regalos'].map(x=><button className={filter===x?'active':''} onClick={()=>setFilter(x)} key={x}>{x}</button>)}</div><div className="table-wrap"><table><thead><tr><th>Donador</th><th>Regalo</th><th>Puntos</th><th>Hora</th><th>Participante</th></tr></thead><tbody>{visible.map(e=><tr key={e.id}><td>{e.user}</td><td>{e.gift}</td><td className="points">+{e.points.toLocaleString('es-CO')}</td><td className="time">{e.time}</td><td><select className={`participant-select ${!e.participant?'is-unassigned':''}`} value={e.participant} onChange={x=>assign(e.id,Number(x.target.value))} disabled={!isActive}><option value={0}>Sin asignar</option>{active.map(p=><option value={p.id} key={p.id}>{p.name}</option>)}</select></td></tr>)}</tbody></table></div></section></div></>
-}
+    return () => window.clearTimeout(timeout)
+  }, [state])
 
-function ConfigurationView({ participants, setParticipants, onEdit }: { participants:Participant[]; setParticipants:React.Dispatch<React.SetStateAction<Participant[]>>; onEdit:()=>void }) {
-  const [competition,setCompetition]=useState<EventName>('Activaciones'); const [synced,setSynced]=useState(false)
-  const parameters:Record<EventName,string[]>={Activaciones:['Duración 10:00','Capacidad 60 participantes','Catálogo: 18 regalos'],VS:['Rondas 5 · 03:00','Vida extra: 3 wins','Revancha habilitada','x2 · Niebla · Congelados'],'Multi PK':['Jugadores 3 / 4 / 5 / 6+','x3 · 100 regalos','Estilo: Coronas','Niebla · Congelados'],Equipos:['Equipos 2 / 3+','Integrantes 2 / 3 / 4','Ronda 05:00','Wins · x2 · efectos'],Metas:['Modo Libre 5k / 7k / 10k / 25k','Escenario Lv1 → Fevertime','Incremento y tiempo extra','x2 / x3'], 'Papa Quemada':['Turno 00:30','Metas 30 / 60 / 90','Eliminación por derrota','Final Campeón/a + MVP']}
-  return <><div className="page-heading compact"><div><p className="eyebrow">Preparación de sala</p><h1>Configuración de {competition}</h1><p>Reglas, perfiles TikTok, regalos y parámetros de cada dinámica.</p></div><Button tone="primary" icon="copy" onClick={()=>setSynced(true)}>Aplicar a todos</Button></div>{synced&&<div className="sync-success">Participantes y regalos sincronizados en las seis dinámicas.</div>}<div className="config-grid"><aside className="panel presets"><div className="panel-head"><div><h2>Dinámicas</h2><p>Configuración contextual</p></div></div>{eventNames.map(name=><button className={competition===name?'preset-active':''} onClick={()=>setCompetition(name)} key={name}><span className="preset-icon"><Icon name={name==='Metas'?'report':name==='Papa Quemada'?'clock':'trophy'} size={17}/></span><span><strong>{name}</strong><small>{competition===name?'Editando ahora':'Configuración disponible'}</small></span><Icon name="chevron" size={14}/></button>)}</aside><section className="panel talent-catalog"><div className="panel-head"><div><h2>Participantes TikTok</h2><p>52 vinculados · altas y bajas sin reinicio</p></div><Button icon="plus" onClick={onEdit}>Gestionar</Button></div><div className="tiktok-lookup"><div><Icon name="search"/><input placeholder="@usuario de TikTok"/></div><Button>Vincular perfil</Button></div>{participants.slice(0,5).map(p=><div className="assign-row" key={p.id}><Avatar person={p} size={38}/><div><strong>{p.name}<em>{p.active?'En vivo':'Pausa'}</em></strong><small>{p.user}</small></div><button className="gift-select"><Icon name="gift" size={14}/>{p.gift}<Icon name="chevron" size={13}/></button><button className="icon-btn" onClick={()=>setParticipants(rows=>rows.map(x=>x.id===p.id?{...x,active:!x.active}:x))}><Icon name="more"/></button></div>)}<button className="catalog-link"><Icon name="gift"/>Abrir catálogo de regalos<span>18 disponibles</span></button></section><section className="panel operation-settings"><div className="settings-section"><div className="section-title"><h2>Reglas de interacción</h2><p>Votos y efectos para {competition}</p></div><div className="settings-form"><label>Tap-Tap / Me gusta<select defaultValue="100"><option value="100">100 likes = 10 pts</option><option value="off">Desactivado</option></select></label><label>Cooldown<input defaultValue="5 segundos"/></label><label>Palabras clave<input defaultValue="antua, nico, xiomara"/></label><label>Efecto visual<select><option>Niebla + destello sobrio</option><option>Solo contador</option></select></label></div></div><div className="settings-section"><div className="section-title"><h2>Parámetros del juego</h2><p>Valores específicos</p></div><div className="parameter-list">{parameters[competition].map(item=><label key={item}><span>{item}</span><input defaultValue={item.split(' · ')[0]}/></label>)}</div><div className="toggles"><label><span><strong>Ajustes manuales en vivo</strong><small>Sin detener recolección</small></span><input type="checkbox" defaultChecked/><i/></label><label><span><strong>Efectos OBS</strong><small>Niebla y Congelados según la dinámica</small></span><input type="checkbox" defaultChecked/><i/></label></div></div></section></div></>
-}
+  // Reloj de sesión y temporizadores en vivo (1 segundo)
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      setState((prev) => {
+        const activeEv = prev.activeEvent
+        const activeTimer = prev.timers[activeEv]
+        const activeMech = prev.mechanics[activeEv]
 
-function MiniWidget({ event, participants }: { event:EventName; participants:Participant[] }) {
-  const p=participants.filter(x=>x.active)
-  if(event==='Metas') return <div className="obs-mini goal"><span>LV2 · 04:18</span><strong>6,228 / 25,000</strong><div><i/></div><small>TOP MVP · @soyluis_27</small><b>WIN al completar</b></div>
-  if(event==='Papa Quemada') return <div className="obs-mini potato"><span>RONDA 2 · 18s</span><strong>Turno de {p[1].name}</strong><div>{p.slice(0,6).map((x,i)=><Avatar key={x.id} person={x} size={i===1?48:36}/>)}</div><small>Meta 34 / 60 · MVP al finalizar</small></div>
-  if(event==='VS') return <div className="obs-mini versus"><WidgetPerson person={p[0]} rank={1}/><div><strong>VS</strong><span>2 wins · Vida 1</span><small>Niebla lista · 0/100</small></div><WidgetPerson person={p[1]} rank={2}/></div>
-  return <div className="obs-mini people"><span>{event.toUpperCase()} · NIEBLA / CONGELADOS</span><div>{p.slice(0,event==='Equipos'?6:4).map((x,i)=><WidgetPerson key={x.id} person={x} rank={i+1}/>)}</div><small>{event==='Equipos'?'3 equipos · Wins · x2':event==='Multi PK'?'x3 · Coronas · barra segmentada':'Regalos y puntaje en tiempo real'}</small></div>
-}
-function WidgetsView({ participants }: { participants:Participant[] }) { const [widget,setWidget]=useState<EventName>('Activaciones'); return <><div className="page-heading compact"><div><p className="eyebrow">Herramientas de transmisión</p><h1>Widgets OBS</h1><p>Seis URLs independientes y vistas previas fieles a la operación.</p></div><div className="obs-state"><i/>Sincronizado con OBS</div></div><div className="widgets-grid"><aside className="panel widget-menu"><div className="panel-head"><div><h2>Dinámicas</h2><p>Selecciona un widget</p></div></div>{eventNames.map(name=><button key={name} className={widget===name?'widget-active':''} onClick={()=>setWidget(name)}><span><Icon name={name==='Metas'?'report':name==='Papa Quemada'?'clock':'trophy'}/></span>{name}<Icon name="chevron" size={14}/></button>)}</aside><section className="panel preview-panel"><div className="preview-toolbar"><div><strong>Vista previa · {widget}</strong><span>1920 × 1080 · fondo transparente</span></div><span className="preview-live"><i/>ACTIVO</span></div><div className="checker"><MiniWidget event={widget} participants={participants}/></div><ObsUrl event={widget}/></section><aside className="panel widget-settings"><div className="panel-head"><div><h2>Ajustes</h2><p>{widget}</p></div></div><label>Escala del widget<select><option>100%</option><option>85%</option></select></label><label>Estilo visual<select><option>Coronas</option><option>Minimalista</option><option>Cristal</option></select></label><div className="toggles compact-toggles"><label><span><strong>Mostrar nombres</strong></span><input type="checkbox" defaultChecked/><i/></label><label><span><strong>Mostrar Wins / MVP</strong></span><input type="checkbox" defaultChecked/><i/></label><label><span><strong>Niebla y Congelados</strong></span><input type="checkbox" defaultChecked/><i/></label></div><div className="settings-actions"><Button>Restablecer</Button><Button tone="primary">Aplicar cambios</Button></div></aside></div></> }
+        const shouldTickSession = prev.connected
+        const shouldTickTimer = activeTimer.status === 'running' && activeTimer.remainingSeconds > 0
+        const shouldTickMult = activeMech.multiplierActive && activeMech.multiplierSecondsLeft > 0
 
-function ReportsView(){const [room,setRoom]=useState('@planawow'); const accounts=[['@planawow','En vivo','12','148,650'],['@wowtalentos','Disponible','8','72,480'],['@creadoreslatam','Disponible','5','27,520']]; return <><div className="page-heading compact"><div><p className="eyebrow">Rendimiento</p><h1>Reportes</h1><p>Métricas consolidadas y filtradas por cuenta TikTok.</p></div><div className="heading-actions"><Button icon="download">Exportar PDF</Button><Button tone="primary" icon="download">Exportar Excel</Button></div></div><section className="panel accounts-list"><div className="panel-head"><div><h2>Listado de cuentas · Salas TikTok</h2><p>Selecciona una cuenta para filtrar todas las métricas</p></div><span>3 cuentas vinculadas</span></div><div className="account-cards">{accounts.map(a=><button className={room===a[0]?'selected':''} onClick={()=>setRoom(a[0])} key={a[0]}><span className="room-avatar">{a[0][1].toUpperCase()}</span><div><strong>{a[0]}</strong><span><i/> {a[1]}</span></div><dl><div><dt>Sesiones</dt><dd>{a[2]}</dd></div><div><dt>Diamantes</dt><dd>{a[3]}</dd></div></dl></button>)}</div></section><div className="filters"><label><Icon name="calendar" size={16}/><span>Últimos 7 días</span></label><label><Icon name="live" size={16}/><span>{room}</span></label><button>Aplicar filtros</button><span>Actualizado hoy a las 20:42</span></div><div className="kpi-grid">{[['diamond','Diamantes','248,650','+18.4%'],['live','Sesiones','25','+5 esta semana'],['clock','Duración total','38 h 24 min','+4 h 12 min'],['gift','Sin asignar','18','0.07% del total']].map((k,i)=><div className="panel kpi" key={k[1]}><div className={`kpi-icon kpi-${i}`}><Icon name={k[0] as IconName}/></div><span>{k[1]}</span><strong>{k[2]}</strong><small className={i<3?'positive':''}>{k[3]}</small></div>)}</div><div className="reports-grid"><section className="panel chart-card"><div className="panel-head"><div><h2>Diamantes por creadora</h2><p>Comparativo diario · miles de diamantes</p></div><div className="legend"><span><i/>Antua</span><span><i/>Xiomara</span><span><i/>Victoria</span></div></div><div className="chart"><div className="y-labels"><span>40k</span><span>30k</span><span>20k</span><span>10k</span><span>0</span></div><svg viewBox="0 0 850 210" preserveAspectRatio="none"><g className="grid-lines"><line x1="0" y1="10" x2="850" y2="10"/><line x1="0" y1="57" x2="850" y2="57"/><line x1="0" y1="104" x2="850" y2="104"/><line x1="0" y1="151" x2="850" y2="151"/><line x1="0" y1="198" x2="850" y2="198"/></g><polyline points="20,145 155,128 290,137 425,83 560,106 695,58 830,76" fill="none" stroke="#4F46E5" strokeWidth="3" vectorEffect="non-scaling-stroke"/><polyline points="20,165 155,150 290,158 425,125 560,141 695,103 830,114" fill="none" stroke="#0F766E" strokeWidth="3" vectorEffect="non-scaling-stroke"/></svg></div></section><section className="panel public-ranking"><div className="panel-head"><div><h2>Ranking público</h2><p>Vista compartida</p></div><Icon name="trophy"/></div><div className="ranking-code"><span>Código de acceso</span><strong>WOW-2478</strong><button><Icon name="copy"/></button></div><p>Comparte el código para consultar la clasificación actual.</p><Button icon="link">Abrir vista pública</Button></section></div><section className="panel sessions-table"><div className="panel-head"><div><h2>Sesiones recientes</h2><p>Resumen detallado de actividad</p></div></div><table><thead><tr><th>Fecha</th><th>Sala</th><th>Modo</th><th>Duración</th><th>Diamantes</th><th>Ganadora</th><th>Estado</th></tr></thead><tbody>{[['14 jun, 20:00','@planawow','VS','03:12:44','42,680','Antua'],['13 jun, 19:30','@planawow','Multi PK','02:48:12','38,920','Xiomara'],['11 jun, 21:00','@wowtalentos','Papa Quemada','03:34:08','51,240','Victoria']].map(r=><tr key={r[0]}>{r.map((c,i)=><td key={c}>{i===5?<span className="winner">{c}</span>:c}</td>)}<td><span className="complete">Completada</span></td></tr>)}</tbody></table></section></>}
+        if (!shouldTickSession && !shouldTickTimer && !shouldTickMult) {
+          return prev
+        }
 
-function UserView({user,managedUsers,onLogout,isLoggingOut}:{user:DashboardUser;managedUsers:ManagedUser[];onLogout:()=>void;isLoggingOut:boolean}){const permissions=user.role==='administrador'?['En Vivo · Operación completa','Configuración · Edición','Widgets · Edición','Reportes · Acceso completo','Usuarios · Administración']:['En Vivo · Operación completa','Configuración · Edición','Widgets · Edición','Reportes · Sin acceso','Perfil · Consulta y cierre de sesión']; return <><div className="page-heading compact"><div><p className="eyebrow">Cuenta y permisos</p><h1>Usuario</h1><p>Perfil operativo y permisos definidos por el rol.</p></div><Button tone="danger" onClick={onLogout}>{isLoggingOut?'Cerrando sesión…':'Cerrar sesión'}</Button></div><div className="user-page-grid"><section className="panel profile-card"><div className="profile-avatar">{user.name.split(' ').map(x=>x[0]).slice(0,2).join('')}</div><div><span>PERFIL ACTUAL</span><h2>{user.name}</h2><p>@{user.username} · {user.email||'Correo informativo no registrado'}</p><b>{user.role==='administrador'?'Administrador':'Operador'}</b></div></section><section className="panel permissions-card"><div className="panel-head"><div><h2>Permisos asignados</h2><p>Definidos por el rol de la cuenta</p></div></div><div className="permission-list">{permissions.map(x=><div key={x}><i/>{x}</div>)}</div></section></div>{user.role==='administrador'&&<section className="panel users-admin"><div className="panel-head"><div><h2>Administración de usuarios</h2><p>Roles fijos y acceso por nombre de usuario</p></div><Button icon="plus">Agregar usuario</Button></div><table><thead><tr><th>Nombre</th><th>Usuario</th><th>Correo informativo</th><th>Rol</th><th>Estado</th></tr></thead><tbody>{managedUsers.map(m=><tr key={m.id}><td><strong>{m.name}</strong></td><td>@{m.username}</td><td>{m.email||'—'}</td><td><span className="role-label">{m.role==='administrador'?'Administrador':'Operador'}</span></td><td><span className="complete">Activo</span></td></tr>)}</tbody></table></section>}</>}
+        let nextTimer = activeTimer
+        if (shouldTickTimer) {
+          const nextRem = Math.max(0, activeTimer.remainingSeconds - 1)
+          nextTimer = {
+            ...activeTimer,
+            remainingSeconds: nextRem,
+            status: nextRem === 0 ? 'finished' : 'running',
+          }
+        }
 
-const tabs:{name:Tab;icon:IconName}[]=[{name:'En vivo',icon:'live'},{name:'Configuración',icon:'settings'},{name:'Widgets OBS',icon:'monitor'},{name:'Reportes',icon:'report'},{name:'Usuario',icon:'users'}]
-export default function WowmediaDashboard({user,managedUsers}:{user:DashboardUser;managedUsers:ManagedUser[]}){
-  const router=useRouter(); const [isLoggingOut,startLogout]=useTransition(); const [tab,setTab]=useState<Tab>('En vivo'); const [selectedEvent,setSelectedEvent]=useState<EventName>('Activaciones'); const [activeEvent,setActiveEvent]=useState<EventName>('VS'); const [pendingEvent,setPendingEvent]=useState<EventName|null>(null); const [room,setRoom]=useState('@planawow'); const [connected,setConnected]=useState(true); const [participants,setParticipants]=useState(initialParticipants); const [adjusting,setAdjusting]=useState<Participant|null>(null); const [editing,setEditing]=useState(false); const visibleTabs=useMemo(()=>tabs.filter(t=>user.role==='administrador'||t.name!=='Reportes'),[user.role]); const selectedActive=selectedEvent===activeEvent
-  function adjust(delta:number){if(!adjusting)return; setParticipants(rows=>rows.map(p=>p.id===adjusting.id?{...p,score:Math.max(0,p.score+delta)}:p)); setAdjusting(null)}
-  function toggle(id:number){setParticipants(rows=>rows.map(p=>p.id===id?{...p,active:!p.active}:p))}
-  function add(userName:string){if(userName.length<2)return; const id=Math.max(...participants.map(p=>p.id))+1; setParticipants(rows=>[...rows,{id,name:userName.slice(1).replace(/[._-]/g,' ')||`Talento ${id}`,user:userName,gift:'Sin regalo',score:0,active:true}])}
-  return <div className="app-shell"><header className="topbar"><button className="brand" onClick={()=>setTab('En vivo')}><span className="brand-mark">W</span><span>WOWMEDIA</span><small>LIVE</small></button><nav>{visibleTabs.map(t=><button key={t.name} className={tab===t.name?'active':''} onClick={()=>setTab(t.name)}><Icon name={t.icon} size={17}/>{t.name}</button>)}</nav><div className="header-live"><i/><span>EVENTO ACTIVO</span><strong>{activeEvent}</strong></div><button className="user" onClick={()=>setTab('Usuario')}><div className="user-copy"><strong>{user.name}</strong><span>{user.role==='administrador'?'Administrador':'Operador'}</span></div><div className="user-avatar">{user.name.split(' ').map(x=>x[0]).slice(0,2).join('')}</div><Icon name="chevron" size={14}/></button></header><main className="main-content">
-  {tab==='En vivo'&&<><div className="modebar"><span className="mode-label">Vista de evento</span>{eventNames.map(name=><button key={name} className={`${selectedEvent===name?'mode-active':''} ${activeEvent===name?'event-running':''}`} onClick={()=>setSelectedEvent(name)}>{name}{activeEvent===name&&<i/>}</button>)}<span className="round-status"><i/>Activo: {activeEvent}</span></div><div className={`event-context ${selectedActive?'is-active':''}`}><div><span>{selectedActive?'EVENTO ACTIVO':'VISTA PREVIA'}</span><strong>{selectedActive?`${selectedEvent} está operando en ${room}`:`${activeEvent} continúa activo sin interrupción`}</strong></div><Button tone="primary" icon="copy">Aplicar a todos</Button>{!selectedActive&&<Button tone="primary" onClick={()=>setPendingEvent(selectedEvent)}>Activar {selectedEvent}</Button>}</div>{selectedEvent==='Activaciones'?<ActivationsView participants={participants} setParticipants={setParticipants} isActive={selectedActive} onAdjust={setAdjusting} onEdit={()=>setEditing(true)}/>:<CompetitionView mode={selectedEvent} isActive={selectedActive} participants={participants} onActivate={()=>setPendingEvent(selectedEvent)} onAdjust={setAdjusting} onEdit={()=>setEditing(true)}/>}</>}
-  {tab==='Configuración'&&<ConfigurationView participants={participants} setParticipants={setParticipants} onEdit={()=>setEditing(true)}/>} {tab==='Widgets OBS'&&<WidgetsView participants={participants}/>} {tab==='Reportes'&&user.role==='administrador'&&<ReportsView/>} {tab==='Usuario'&&<UserView user={user} managedUsers={managedUsers} onLogout={()=>startLogout(async()=>{await logoutAction();router.refresh()})} isLoggingOut={isLoggingOut}/>}</main><footer className="connectionbar"><div className="room-select"><span>Sala</span><div><span className="room-avatar">{room.slice(1,2).toUpperCase()}</span><input aria-label="Usuario de TikTok de la sala" list="tiktok-rooms" value={room} onChange={e=>setRoom(e.target.value.startsWith('@')?e.target.value:`@${e.target.value}`)}/><Icon name="search" size={14}/></div><datalist id="tiktok-rooms"><option value="@planawow"/><option value="@wowtalentos"/><option value="@creadoreslatam"/></datalist></div><span className="divider"/><Button tone={connected?'default':'primary'} onClick={()=>setConnected(true)}>{connected?'Reconectar':'Conectar'}</Button><div className={`connection-status ${connected?'connected':''}`}><i/>{connected?'Conectado · Ruta 2':'Sin conexión'}</div><div className="session-time"><span>Tiempo de sesión</span><strong>01:14:22</strong></div><div className="live-data"><span>EVENTOS</span><strong>284</strong></div><Button tone="danger" onClick={()=>setConnected(false)}>Detener recolección</Button></footer>
-  {pendingEvent&&<div className="modal-backdrop"><section className="confirm-modal" role="dialog" aria-modal="true"><span className="confirm-icon"><Icon name="live"/></span><h2>¿Reemplazar el evento activo?</h2><p><strong>{activeEvent}</strong> continuará recolectando hasta confirmar. Al activar <strong>{pendingEvent}</strong>, participantes y puntos se conservarán.</p><div><Button onClick={()=>setPendingEvent(null)}>Cancelar</Button><Button tone="primary" onClick={()=>{setActiveEvent(pendingEvent);setPendingEvent(null)}}>Reemplazar y activar</Button></div></section></div>}{adjusting&&<AdjustmentPanel participant={participants.find(p=>p.id===adjusting.id)||adjusting} onClose={()=>setAdjusting(null)} onApply={adjust}/>} {editing&&<ParticipantDrawer participants={participants} onClose={()=>setEditing(false)} onToggle={toggle} onAdd={add}/>}</div>
+        let nextMech = activeMech
+        if (shouldTickMult) {
+          const nextLeft = Math.max(0, activeMech.multiplierSecondsLeft - 1)
+          nextMech = {
+            ...activeMech,
+            multiplierSecondsLeft: nextLeft,
+            multiplierActive: nextLeft > 0,
+          }
+        }
+
+        return {
+          ...prev,
+          sessionSeconds: shouldTickSession ? prev.sessionSeconds + 1 : prev.sessionSeconds,
+          timers: shouldTickTimer ? { ...prev.timers, [activeEv]: nextTimer } : prev.timers,
+          mechanics: shouldTickMult ? { ...prev.mechanics, [activeEv]: nextMech } : prev.mechanics,
+        }
+      })
+    }, 1000)
+
+    return () => window.clearInterval(interval)
+  }, [])
+
+  function checkAndAdvanceGoalLevel(prev: WowmediaLiveState, nextParticipants: Participant[]): WowmediaLiveState {
+    if (prev.goals.mode !== 'escenario' || prev.goals.scenarioLevel >= 4) {
+      return { ...prev, participants: nextParticipants }
+    }
+    const rep = nextParticipants.find((p) => p.id === prev.goals.representativeId) ?? nextParticipants[0]
+    if (!rep) return { ...prev, participants: nextParticipants }
+
+    const [lv1, lv2, lv3] = prev.configs.Metas.scenarioLevels
+    const thresholds = [lv1, lv1 + lv2, lv1 + lv2 + lv3]
+    let level = prev.goals.scenarioLevel
+    let extraAdded = 0
+
+    while (level <= 3 && rep.score >= thresholds[level - 1]) {
+      level = (level + 1) as 1 | 2 | 3 | 4
+      extraAdded += prev.configs.Metas.extraTimeSeconds
+    }
+
+    if (level === prev.goals.scenarioLevel) {
+      return { ...prev, participants: nextParticipants }
+    }
+
+    const prevTimer = prev.timers.Metas
+    return {
+      ...prev,
+      participants: nextParticipants,
+      goals: {
+        ...prev.goals,
+        scenarioLevel: level,
+        extraTimeAddedSeconds: prev.goals.extraTimeAddedSeconds + extraAdded,
+      },
+      timers: {
+        ...prev.timers,
+        Metas: {
+          ...prevTimer,
+          remainingSeconds: prevTimer.remainingSeconds + extraAdded,
+        },
+      },
+    }
+  }
+
+  function handleAdjustParticipantScore(delta: number, _reason: string) {
+    if (!adjusting) return
+    const targetId = adjusting.id
+
+    setState((prev) => {
+      const nextParticipants = prev.participants.map((p) =>
+        p.id === targetId ? { ...p, score: Math.max(0, p.score + delta) } : p,
+      )
+      const isPotatoCurrent =
+        prev.activeEvent === 'Papa Quemada' && prev.potato.currentTurnParticipantId === targetId
+      const nextTurnScore = isPotatoCurrent
+        ? Math.max(0, prev.potato.turnScore + delta)
+        : prev.potato.turnScore
+
+      const updated = checkAndAdvanceGoalLevel(prev, nextParticipants)
+      return {
+        ...updated,
+        totalEventsCount: prev.totalEventsCount + 1,
+        potato: {
+          ...updated.potato,
+          turnScore: nextTurnScore,
+        },
+      }
+    })
+
+    setAdjusting(null)
+  }
+
+  function handleToggleParticipant(id: number) {
+    setState((prev) => ({
+      ...prev,
+      participants: prev.participants.map((p) =>
+        p.id === id ? { ...p, active: !p.active } : p,
+      ),
+    }))
+  }
+
+  function handleAddParticipant(userHandle: string, customName?: string, teamId: TeamId = 'rosa') {
+    const cleanHandle = userHandle.trim().startsWith('@')
+      ? userHandle.trim()
+      : `@${userHandle.trim()}`
+    if (cleanHandle.length < 2) return
+
+    setState((prev) => {
+      const existing = prev.participants.find(
+        (p) => p.user.toLowerCase() === cleanHandle.toLowerCase(),
+      )
+      if (existing) {
+        return {
+          ...prev,
+          participants: prev.participants.map((p) =>
+            p.id === existing.id ? { ...p, active: true, name: customName || p.name } : p,
+          ),
+        }
+      }
+
+      const id = Math.max(0, ...prev.participants.map((p) => p.id)) + 1
+      const derivedName =
+        customName?.trim() ||
+        cleanHandle
+          .slice(1)
+          .replace(/[._-]+/g, ' ')
+          .replace(/\b\w/g, (c) => c.toUpperCase()) ||
+        `Talento ${id}`
+
+      return {
+        ...prev,
+        participants: [
+          ...prev.participants,
+          {
+            id,
+            name: derivedName,
+            user: cleanHandle,
+            gift: prev.giftCatalog[0]?.name ?? 'Rosa',
+            score: 0,
+            active: true,
+            wins: 0,
+            teamId,
+            potatoStatus: 'espera',
+          },
+        ],
+      }
+    })
+    showToast(`Participante ${cleanHandle} agregado sin detener la recolección.`)
+  }
+
+  function handleUpdateParticipant(id: number, patch: Partial<Participant>) {
+    setState((prev) => ({
+      ...prev,
+      participants: prev.participants.map((p) => (p.id === id ? { ...p, ...patch } : p)),
+    }))
+  }
+
+  function handleRemoveParticipant(id: number) {
+    setState((prev) => ({
+      ...prev,
+      participants: prev.participants.filter((p) => p.id !== id),
+      giftEvents: prev.giftEvents.map((g) =>
+        g.participantId === id ? { ...g, participantId: 0 } : g,
+      ),
+    }))
+  }
+
+  function handleAssignGift(eventId: number, nextParticipantId: number) {
+    setState((prev) => {
+      const currentEvent = prev.giftEvents.find((e) => e.id === eventId)
+      if (!currentEvent || currentEvent.participantId === nextParticipantId) return prev
+
+      const activeMech = prev.mechanics[prev.activeEvent]
+      const factor = activeMech.multiplierActive ? activeMech.multiplierFactor : 1
+      const deltaPoints = currentEvent.points * factor
+
+      const nextParticipants = prev.participants.map((p) => {
+        if (p.id === currentEvent.participantId) {
+          return { ...p, score: Math.max(0, p.score - currentEvent.points) }
+        }
+        if (p.id === nextParticipantId) {
+          return {
+            ...p,
+            score: p.score + deltaPoints,
+            gift: currentEvent.gift,
+          }
+        }
+        return p
+      })
+
+      const nextEvents = prev.giftEvents.map((e) =>
+        e.id === eventId ? { ...e, participantId: nextParticipantId } : e,
+      )
+
+      const updated = checkAndAdvanceGoalLevel(prev, nextParticipants)
+      return {
+        ...updated,
+        giftEvents: nextEvents,
+        mechanics: {
+          ...prev.mechanics,
+          [prev.activeEvent]: {
+            ...activeMech,
+            multiplierGiftProgress:
+              nextParticipantId > 0
+                ? activeMech.multiplierGiftProgress + 1
+                : activeMech.multiplierGiftProgress,
+          },
+        },
+      }
+    })
+  }
+
+  function handleCreateGiftEvent(payload: { donor: string; giftId: number; participantId: number }) {
+    setState((prev) => {
+      const giftItem = prev.giftCatalog.find((g) => g.id === payload.giftId) ?? prev.giftCatalog[0]
+      if (!giftItem) return prev
+
+      const now = new Date()
+      const timeStr = [now.getHours(), now.getMinutes(), now.getSeconds()]
+        .map((n) => String(n).padStart(2, '0'))
+        .join(':')
+
+      const nextEventId = Math.max(0, ...prev.giftEvents.map((g) => g.id)) + 1
+      const mech = prev.mechanics[prev.activeEvent]
+      const effectivePoints = mech.multiplierActive
+        ? giftItem.points * mech.multiplierFactor
+        : giftItem.points
+
+      const nextParticipants =
+        payload.participantId > 0
+          ? prev.participants.map((p) =>
+              p.id === payload.participantId
+                ? { ...p, score: p.score + effectivePoints, gift: giftItem.name }
+                : p,
+            )
+          : prev.participants
+
+      const updated = checkAndAdvanceGoalLevel(prev, nextParticipants)
+
+      return {
+        ...updated,
+        totalEventsCount: prev.totalEventsCount + 1,
+        giftEvents: [
+          {
+            id: nextEventId,
+            donor: payload.donor,
+            gift: giftItem.name,
+            points: effectivePoints,
+            time: timeStr,
+            participantId: payload.participantId,
+            room: prev.room,
+          },
+          ...prev.giftEvents,
+        ],
+        mechanics: {
+          ...prev.mechanics,
+          [prev.activeEvent]: {
+            ...mech,
+            multiplierGiftProgress: mech.multiplierGiftProgress + 1,
+          },
+        },
+        potato:
+          prev.activeEvent === 'Papa Quemada' &&
+          payload.participantId === prev.potato.currentTurnParticipantId
+            ? { ...prev.potato, turnScore: prev.potato.turnScore + effectivePoints }
+            : prev.potato,
+      }
+    })
+  }
+
+  function handleUpdateTimerSeconds(
+    event: EventName,
+    nextRemaining: number,
+    alsoUpdateDefault = false,
+  ) {
+    setState((prev) => {
+      const curr = prev.timers[event]
+      const nextDuration = alsoUpdateDefault ? nextRemaining : curr.durationSeconds
+      return {
+        ...prev,
+        timers: {
+          ...prev.timers,
+          [event]: {
+            ...curr,
+            remainingSeconds: nextRemaining,
+            durationSeconds: nextDuration,
+            status: nextRemaining > 0 && curr.status === 'finished' ? 'paused' : curr.status,
+          },
+        },
+        configs: alsoUpdateDefault
+          ? {
+              ...prev.configs,
+              [event]: { ...prev.configs[event], durationSeconds: nextRemaining },
+            }
+          : prev.configs,
+      }
+    })
+    showToast(`Tiempo de ${event} actualizado a ${formatClock(nextRemaining)}.`)
+  }
+
+  function handleUpdateDefaultDuration(event: EventName, nextDuration: number) {
+    setState((prev) => {
+      const currTimer = prev.timers[event]
+      return {
+        ...prev,
+        configs: {
+          ...prev.configs,
+          [event]: { ...prev.configs[event], durationSeconds: nextDuration },
+        },
+        timers: {
+          ...prev.timers,
+          [event]: {
+            ...currTimer,
+            durationSeconds: nextDuration,
+            remainingSeconds:
+              currTimer.status === 'idle' || currTimer.status === 'finished'
+                ? nextDuration
+                : currTimer.remainingSeconds,
+          },
+        },
+      }
+    })
+  }
+
+  function handleTimerControl(event: EventName, action: TimerStatus) {
+    setState((prev) => {
+      const curr = prev.timers[event]
+      const cfgDur = prev.configs[event].durationSeconds
+
+      if (action === 'idle') {
+        return {
+          ...prev,
+          timers: {
+            ...prev.timers,
+            [event]: { ...curr, status: 'idle', remainingSeconds: cfgDur },
+          },
+        }
+      }
+
+      if (action === 'finished') {
+        const activePlayers = prev.participants
+          .filter((p) => p.active)
+          .sort((a, b) => b.score - a.score)
+        const totalDiamonds = activePlayers.reduce((sum, p) => sum + p.score, 0)
+        const topWinner = activePlayers[0]?.name ?? 'Sin ganadora'
+        const newSession = {
+          id: `ses-${Date.now()}`,
+          dateLabel: 'Hoy, en vivo',
+          room: prev.room,
+          mode: event,
+          durationLabel: formatClock(Math.max(1, cfgDur - curr.remainingSeconds), true),
+          diamonds: totalDiamonds,
+          winner: topWinner,
+          status: 'Completada' as const,
+          unassignedCount: prev.giftEvents.filter((g) => g.participantId === 0).length,
+        }
+        return {
+          ...prev,
+          timers: {
+            ...prev.timers,
+            [event]: { ...curr, status: 'finished' },
+          },
+          sessions: [newSession, ...prev.sessions.slice(0, 19)],
+        }
+      }
+
+      const nextRem =
+        action === 'running' && curr.remainingSeconds === 0 ? cfgDur : curr.remainingSeconds
+      return {
+        ...prev,
+        timers: {
+          ...prev.timers,
+          [event]: { ...curr, status: action, remainingSeconds: nextRem },
+        },
+      }
+    })
+  }
+
+  function handleChangeRound(event: EventName, delta: number) {
+    setState((prev) => ({
+      ...prev,
+      timers: {
+        ...prev.timers,
+        [event]: {
+          ...prev.timers[event],
+          round: Math.max(1, prev.timers[event].round + delta),
+        },
+      },
+    }))
+  }
+
+  function handleToggleFog(event: EventName) {
+    setState((prev) => ({
+      ...prev,
+      mechanics: {
+        ...prev.mechanics,
+        [event]: {
+          ...prev.mechanics[event],
+          fog: !prev.mechanics[event].fog,
+        },
+      },
+    }))
+  }
+
+  function handleToggleFreeze(event: EventName) {
+    setState((prev) => {
+      const curr = prev.mechanics[event]
+      const nextFrozen = !curr.frozen
+      const snapshot = nextFrozen
+        ? Object.fromEntries(prev.participants.map((p) => [p.id, p.score]))
+        : {}
+
+      return {
+        ...prev,
+        mechanics: {
+          ...prev.mechanics,
+          [event]: {
+            ...curr,
+            frozen: nextFrozen,
+            frozenScores: snapshot,
+          },
+        },
+      }
+    })
+  }
+
+  function handleActivateMultiplier(event: EventName) {
+    setState((prev) => {
+      const curr = prev.mechanics[event]
+      return {
+        ...prev,
+        mechanics: {
+          ...prev.mechanics,
+          [event]: {
+            ...curr,
+            multiplierActive: true,
+            multiplierSecondsLeft: 10,
+          },
+        },
+      }
+    })
+  }
+
+  function handleSetVsCompetitor(side: 'left' | 'right', participantId: number) {
+    setState((prev) => ({
+      ...prev,
+      vs: {
+        ...prev.vs,
+        [side === 'left' ? 'leftParticipantId' : 'rightParticipantId']: participantId,
+      },
+    }))
+  }
+
+  function handleAdjustWins(participantId: number, delta: number) {
+    setState((prev) => ({
+      ...prev,
+      participants: prev.participants.map((p) =>
+        p.id === participantId ? { ...p, wins: Math.max(0, p.wins + delta) } : p,
+      ),
+    }))
+  }
+
+  function handleVsRematch() {
+    setState((prev) => ({
+      ...prev,
+      vs: {
+        ...prev.vs,
+        revanchasCount: prev.vs.revanchasCount + 1,
+      },
+      timers: {
+        ...prev.timers,
+        VS: {
+          ...prev.timers.VS,
+          remainingSeconds: prev.configs.VS.durationSeconds,
+          status: 'running',
+          round: prev.timers.VS.round + 1,
+        },
+      },
+    }))
+    showToast('Revancha iniciada y temporizador restablecido.')
+  }
+
+  function handleSetWidgetStyle(event: EventName, style: WidgetStyle) {
+    setState((prev) => ({
+      ...prev,
+      obsWidgets: {
+        ...prev.obsWidgets,
+        [event]: { ...prev.obsWidgets[event], style },
+      },
+    }))
+  }
+
+  function handleCycleTeam(participantId: number) {
+    const order: TeamId[] = ['rosa', 'azul', 'morado']
+    setState((prev) => {
+      const maxTeams = prev.configs.Equipos.teamCount
+      const allowed = order.slice(0, maxTeams)
+      return {
+        ...prev,
+        participants: prev.participants.map((p) => {
+          if (p.id !== participantId) return p
+          const idx = allowed.indexOf(p.teamId)
+          const nextTeam = allowed[(idx + 1) % allowed.length]
+          return { ...p, teamId: nextTeam }
+        }),
+      }
+    })
+  }
+
+  function handleUpdateConfig(event: EventName, patch: Partial<EventConfigItem>) {
+    setState((prev) => {
+      const updatedConfig = { ...prev.configs[event], ...patch }
+      const updatedMech = {
+        ...prev.mechanics[event],
+        multiplierTargetGifts:
+          patch.multiplierGiftThreshold ?? prev.mechanics[event].multiplierTargetGifts,
+      }
+      return {
+        ...prev,
+        configs: { ...prev.configs, [event]: updatedConfig },
+        mechanics: { ...prev.mechanics, [event]: updatedMech },
+      }
+    })
+  }
+
+  function handleUpdateGoals(patch: Partial<WowmediaLiveState['goals']>) {
+    setState((prev) => ({
+      ...prev,
+      goals: { ...prev.goals, ...patch },
+    }))
+  }
+
+  function handleAdvanceGoalLevel() {
+    setState((prev) => {
+      if (prev.goals.scenarioLevel >= 4) return prev
+      const nextLevel = (prev.goals.scenarioLevel + 1) as 1 | 2 | 3 | 4
+      const extra = prev.configs.Metas.extraTimeSeconds
+      const currTimer = prev.timers.Metas
+      return {
+        ...prev,
+        goals: {
+          ...prev.goals,
+          scenarioLevel: nextLevel,
+          extraTimeAddedSeconds: prev.goals.extraTimeAddedSeconds + extra,
+        },
+        timers: {
+          ...prev.timers,
+          Metas: {
+            ...currTimer,
+            remainingSeconds: currTimer.remainingSeconds + extra,
+          },
+        },
+      }
+    })
+    showToast('Nivel completado: se sumó el tiempo extra configurado.')
+  }
+
+  function handlePotatoAction(
+    action: 'next' | 'eliminate' | 'save' | 'reset' | 'setTurn',
+    targetId?: number,
+  ) {
+    setState((prev) => {
+      const active = prev.participants.filter((p) => p.active)
+      const playable = active.filter((p) => p.potatoStatus !== 'eliminado')
+      const turnDuration = prev.configs['Papa Quemada'].durationSeconds
+
+      if (action === 'reset') {
+        const firstId = active[0]?.id ?? 1
+        return {
+          ...prev,
+          participants: prev.participants.map((p) =>
+            p.active
+              ? { ...p, potatoStatus: p.id === firstId ? 'turno' : 'espera' }
+              : p,
+          ),
+          potato: {
+            currentTurnParticipantId: firstId,
+            currentRound: 1,
+            roundGoal: prev.configs['Papa Quemada'].potatoStepGoal,
+            turnScore: 0,
+            championParticipantId: null,
+          },
+          timers: {
+            ...prev.timers,
+            'Papa Quemada': {
+              ...prev.timers['Papa Quemada'],
+              remainingSeconds: turnDuration,
+              status: 'running',
+              round: 1,
+            },
+          },
+        }
+      }
+
+      if (action === 'setTurn' && targetId) {
+        return {
+          ...prev,
+          participants: prev.participants.map((p) =>
+            p.id === targetId
+              ? { ...p, potatoStatus: 'turno' }
+              : p.potatoStatus === 'turno'
+                ? { ...p, potatoStatus: 'espera' }
+                : p,
+          ),
+          potato: { ...prev.potato, currentTurnParticipantId: targetId, turnScore: 0 },
+          timers: {
+            ...prev.timers,
+            'Papa Quemada': {
+              ...prev.timers['Papa Quemada'],
+              remainingSeconds: turnDuration,
+            },
+          },
+        }
+      }
+
+      const currentIdx = playable.findIndex((p) => p.id === prev.potato.currentTurnParticipantId)
+      const currentPlayer = playable[currentIdx] ?? playable[0]
+      if (!currentPlayer) return prev
+
+      const nextParticipants = prev.participants.map((p) => {
+        if (p.id !== currentPlayer.id) return p
+        if (action === 'eliminate') return { ...p, potatoStatus: 'eliminado' as const }
+        if (action === 'save') return { ...p, potatoStatus: 'salvado' as const }
+        return { ...p, potatoStatus: 'espera' as const }
+      })
+
+      const remainingPlayable = nextParticipants.filter(
+        (p) => p.active && p.potatoStatus !== 'eliminado',
+      )
+
+      if (remainingPlayable.length === 1) {
+        const winner = remainingPlayable[0]
+        return {
+          ...prev,
+          participants: nextParticipants.map((p) =>
+            p.id === winner.id ? { ...p, wins: p.wins + 1, potatoStatus: 'salvado' } : p,
+          ),
+          potato: {
+            ...prev.potato,
+            championParticipantId: winner.id,
+          },
+          timers: {
+            ...prev.timers,
+            'Papa Quemada': { ...prev.timers['Papa Quemada'], status: 'finished' },
+          },
+        }
+      }
+
+      const nextCandidate =
+        remainingPlayable[(Math.max(0, currentIdx) + (action === 'eliminate' ? 0 : 1)) % remainingPlayable.length] ??
+        remainingPlayable[0]
+
+      const nextRound =
+        action === 'next' && currentIdx === playable.length - 1
+          ? prev.potato.currentRound + 1
+          : prev.potato.currentRound
+      const nextGoal =
+        nextRound > prev.potato.currentRound
+          ? prev.potato.roundGoal + prev.configs['Papa Quemada'].potatoStepGoal
+          : prev.potato.roundGoal
+
+      return {
+        ...prev,
+        participants: nextParticipants.map((p) =>
+          p.id === nextCandidate.id ? { ...p, potatoStatus: 'turno' } : p,
+        ),
+        potato: {
+          ...prev.potato,
+          currentTurnParticipantId: nextCandidate.id,
+          currentRound: nextRound,
+          roundGoal: nextGoal,
+          turnScore: 0,
+        },
+        timers: {
+          ...prev.timers,
+          'Papa Quemada': {
+            ...prev.timers['Papa Quemada'],
+            remainingSeconds: turnDuration,
+            round: nextRound,
+          },
+        },
+      }
+    })
+  }
+
+  function handleApplyToAll(sourceEvent: EventName) {
+    setState((prev) => {
+      const source = prev.configs[sourceEvent]
+      const updatedConfigs = { ...prev.configs }
+      for (const name of EVENT_NAMES) {
+        updatedConfigs[name] = {
+          ...prev.configs[name],
+          tapTapEnabled: source.tapTapEnabled,
+          tapTapLikesPerPoint: source.tapTapLikesPerPoint,
+          tapTapPointsValue: source.tapTapPointsValue,
+          cooldownSeconds: source.cooldownSeconds,
+          keywords: source.keywords,
+          visualEffectMode: source.visualEffectMode,
+          manualLiveAdjustments: source.manualLiveAdjustments,
+          obsEffectsEnabled: source.obsEffectsEnabled,
+        }
+      }
+      return { ...prev, configs: updatedConfigs }
+    })
+    showToast(`Reglas, participantes y catálogo de ${sourceEvent} aplicados a todas las dinámicas.`)
+  }
+
+  function handleUpdateObsWidget(event: EventName, patch: Partial<ObsWidgetConfig>) {
+    setState((prev) => ({
+      ...prev,
+      obsWidgets: {
+        ...prev.obsWidgets,
+        [event]: { ...prev.obsWidgets[event], ...patch },
+      },
+    }))
+    showToast(`Ajustes OBS de ${event} guardados.`)
+  }
+
+  function handleResetObsWidget(event: EventName) {
+    const defaults = createInitialLiveState().obsWidgets[event]
+    handleUpdateObsWidget(event, defaults)
+  }
+
+  function handleSaveCatalog(nextCatalog: GiftCatalogItem[]) {
+    setState((prev) => ({ ...prev, giftCatalog: nextCatalog }))
+  }
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <button type="button" className="brand" onClick={() => setTab('En vivo')}>
+          <span className="brand-mark">W</span>
+          <span>WOWMEDIA</span>
+          <small>LIVE</small>
+        </button>
+
+        <nav>
+          {visibleTabs.map((t) => (
+            <button
+              type="button"
+              key={t.name}
+              className={tab === t.name ? 'active' : ''}
+              onClick={() => setTab(t.name)}
+            >
+              <Icon name={t.icon} size={17} />
+              {t.name}
+            </button>
+          ))}
+        </nav>
+
+        <div className="header-live">
+          <i />
+          <span>EVENTO ACTIVO</span>
+          <strong>
+            {state.activeEvent} · {formatClock(state.timers[state.activeEvent].remainingSeconds)}
+          </strong>
+        </div>
+
+        <button type="button" className="user" onClick={() => setTab('Usuario')}>
+          <div className="user-copy">
+            <strong>{user.name}</strong>
+            <span>{user.role === 'administrador' ? 'Administrador' : 'Operador'}</span>
+          </div>
+          <div className="user-avatar">
+            {user.name
+              .split(' ')
+              .map((x) => x[0])
+              .slice(0, 2)
+              .join('')}
+          </div>
+          <Icon name="chevron" size={14} />
+        </button>
+      </header>
+
+      <main className="main-content">
+        {toastMessage && <div className="sync-success global-toast">{toastMessage}</div>}
+
+        {tab === 'En vivo' && (
+          <>
+            <div className="modebar">
+              <span className="mode-label">Vista de evento</span>
+              {EVENT_NAMES.map((name) => (
+                <button
+                  type="button"
+                  key={name}
+                  className={`${state.selectedEvent === name ? 'mode-active' : ''} ${
+                    state.activeEvent === name ? 'event-running' : ''
+                  }`}
+                  onClick={() => setState((prev) => ({ ...prev, selectedEvent: name }))}
+                >
+                  {name}
+                  {state.activeEvent === name && <i />}
+                </button>
+              ))}
+              <span className="round-status">
+                <i />
+                Activo: {state.activeEvent}
+              </span>
+            </div>
+
+            <div className={`event-context ${selectedActive ? 'is-active' : ''}`}>
+              <div>
+                <span>{selectedActive ? 'EVENTO ACTIVO' : 'VISTA PREVIA'}</span>
+                <strong>
+                  {selectedActive
+                    ? `${state.selectedEvent} está operando en ${state.room}`
+                    : `${state.activeEvent} continúa activo sin interrupción`}
+                </strong>
+              </div>
+              <Button
+                tone="primary"
+                icon="copy"
+                onClick={() => handleApplyToAll(state.selectedEvent)}
+              >
+                Aplicar a todos
+              </Button>
+              {!selectedActive && (
+                <Button
+                  tone="primary"
+                  onClick={() => setPendingEvent(state.selectedEvent)}
+                >
+                  Activar {state.selectedEvent}
+                </Button>
+              )}
+            </div>
+
+            {state.selectedEvent === 'Activaciones' ? (
+              <ActivationsView
+                state={state}
+                isActive={selectedActive}
+                onAdjust={setAdjusting}
+                onEditParticipants={() => setEditingParticipants(true)}
+                onOpenCatalog={() => setEditingCatalog(true)}
+                onOpenRegisterGift={() => setRegisteringGift(true)}
+                onActivate={() => setPendingEvent('Activaciones')}
+                onAssignGift={handleAssignGift}
+                onUpdateTimerSeconds={handleUpdateTimerSeconds}
+                onUpdateDefaultDuration={handleUpdateDefaultDuration}
+                onTimerControl={handleTimerControl}
+                onToggleFog={handleToggleFog}
+                onToggleFreeze={handleToggleFreeze}
+                onActivateMultiplier={handleActivateMultiplier}
+              />
+            ) : (
+              <CompetitionView
+                mode={state.selectedEvent}
+                state={state}
+                isActive={selectedActive}
+                onActivate={() => setPendingEvent(state.selectedEvent)}
+                onAdjust={setAdjusting}
+                onEditParticipants={() => setEditingParticipants(true)}
+                onUpdateTimerSeconds={handleUpdateTimerSeconds}
+                onUpdateDefaultDuration={handleUpdateDefaultDuration}
+                onTimerControl={handleTimerControl}
+                onChangeRound={handleChangeRound}
+                onToggleFog={handleToggleFog}
+                onToggleFreeze={handleToggleFreeze}
+                onActivateMultiplier={handleActivateMultiplier}
+                onSetVsCompetitor={handleSetVsCompetitor}
+                onAdjustWins={handleAdjustWins}
+                onVsRematch={handleVsRematch}
+                onSetWidgetStyle={handleSetWidgetStyle}
+                onCycleTeam={handleCycleTeam}
+                onUpdateConfig={handleUpdateConfig}
+                onUpdateGoals={handleUpdateGoals}
+                onAdvanceGoalLevel={handleAdvanceGoalLevel}
+                onPotatoAction={handlePotatoAction}
+              />
+            )}
+          </>
+        )}
+
+        {tab === 'Configuración' && (
+          <ConfigurationView
+            state={state}
+            onEditParticipants={() => setEditingParticipants(true)}
+            onOpenCatalog={() => setEditingCatalog(true)}
+            onAddParticipant={(handle) => handleAddParticipant(handle)}
+            onUpdateParticipant={handleUpdateParticipant}
+            onToggleParticipant={handleToggleParticipant}
+            onUpdateConfig={handleUpdateConfig}
+            onUpdateDefaultDuration={handleUpdateDefaultDuration}
+            onApplyToAll={handleApplyToAll}
+          />
+        )}
+
+        {tab === 'Widgets OBS' && (
+          <WidgetsView
+            state={state}
+            onUpdateObsWidget={handleUpdateObsWidget}
+            onResetObsWidget={handleResetObsWidget}
+          />
+        )}
+
+        {tab === 'Reportes' && user.role === 'administrador' && <ReportsView state={state} />}
+
+        {tab === 'Usuario' && (
+          <UserView
+            user={user}
+            managedUsers={managedUsers}
+            onLogout={() =>
+              startLogout(async () => {
+                await logoutAction()
+                router.refresh()
+              })
+            }
+            isLoggingOut={isLoggingOut}
+          />
+        )}
+      </main>
+
+      <footer className="connectionbar">
+        <div className="room-select">
+          <span>Sala</span>
+          <div>
+            <span className="room-avatar">{state.room.slice(1, 2).toUpperCase() || 'W'}</span>
+            <input
+              aria-label="Usuario de TikTok de la sala"
+              list="tiktok-rooms"
+              value={state.room}
+              onChange={(e) =>
+                setState((prev) => ({
+                  ...prev,
+                  room: e.target.value.startsWith('@') ? e.target.value : `@${e.target.value}`,
+                }))
+              }
+            />
+            <Icon name="search" size={14} />
+          </div>
+          <datalist id="tiktok-rooms">
+            {TIKTOK_ROOMS.map((r) => (
+              <option key={r} value={r} />
+            ))}
+          </datalist>
+        </div>
+
+        <span className="divider" />
+
+        <Button
+          tone={state.connected ? 'default' : 'primary'}
+          onClick={() => setState((prev) => ({ ...prev, connected: true }))}
+        >
+          {state.connected ? 'Reconectar' : 'Conectar'}
+        </Button>
+
+        <div className={`connection-status ${state.connected ? 'connected' : ''}`}>
+          <i />
+          {state.connected ? 'Conectado · Ruta 2' : 'Sin conexión'}
+        </div>
+
+        <span className={`sync-pill ${syncStatus}`}>
+          {syncStatus === 'saving'
+            ? 'Guardando…'
+            : syncStatus === 'error'
+              ? 'Error al guardar'
+              : 'Guardado en SQLite'}
+        </span>
+
+        <div className="session-time">
+          <span>Tiempo de sesión</span>
+          <strong>{formatClock(state.sessionSeconds, true)}</strong>
+        </div>
+
+        <div className="live-data">
+          <span>EVENTOS</span>
+          <strong>{state.totalEventsCount}</strong>
+        </div>
+
+        <Button
+          tone="danger"
+          disabled={!state.connected}
+          onClick={() => setState((prev) => ({ ...prev, connected: false }))}
+        >
+          Detener recolección
+        </Button>
+      </footer>
+
+      {pendingEvent && (
+        <div className="modal-backdrop">
+          <section className="confirm-modal" role="dialog" aria-modal="true">
+            <span className="confirm-icon">
+              <Icon name="live" />
+            </span>
+            <h2>¿Reemplazar el evento activo?</h2>
+            <p>
+              <strong>{state.activeEvent}</strong> continuará recolectando hasta confirmar. Al activar{' '}
+              <strong>{pendingEvent}</strong>, participantes y puntos se conservarán.
+            </p>
+            <div>
+              <Button onClick={() => setPendingEvent(null)}>Cancelar</Button>
+              <Button
+                tone="primary"
+                onClick={() => {
+                  setState((prev) => ({
+                    ...prev,
+                    activeEvent: pendingEvent,
+                    selectedEvent: pendingEvent,
+                  }))
+                  setPendingEvent(null)
+                }}
+              >
+                Reemplazar y activar
+              </Button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {adjusting && (
+        <AdjustmentPanel
+          participant={state.participants.find((p) => p.id === adjusting.id) || adjusting}
+          multiplierActive={state.mechanics[state.activeEvent].multiplierActive}
+          multiplierFactor={state.mechanics[state.activeEvent].multiplierFactor}
+          onClose={() => setAdjusting(null)}
+          onApply={handleAdjustParticipantScore}
+        />
+      )}
+
+      {editingParticipants && (
+        <ParticipantDrawer
+          participants={state.participants}
+          onClose={() => setEditingParticipants(false)}
+          onToggle={handleToggleParticipant}
+          onAdd={handleAddParticipant}
+          onUpdateParticipant={handleUpdateParticipant}
+          onRemove={handleRemoveParticipant}
+        />
+      )}
+
+      {editingCatalog && (
+        <GiftCatalogDrawer
+          catalog={state.giftCatalog}
+          onClose={() => setEditingCatalog(false)}
+          onSaveCatalog={handleSaveCatalog}
+        />
+      )}
+
+      {registeringGift && (
+        <RegisterGiftModal
+          catalog={state.giftCatalog}
+          participants={state.participants}
+          onClose={() => setRegisteringGift(false)}
+          onCreate={handleCreateGiftEvent}
+        />
+      )}
+    </div>
+  )
 }

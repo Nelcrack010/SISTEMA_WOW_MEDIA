@@ -28,15 +28,54 @@ if (databaseUrl.startsWith('file:')) {
   fs.mkdirSync(path.dirname(resolvedPath), { recursive: true })
 }
 
+const baseSqlite = sqliteAdapter({
+  client: {
+    url: databaseUrl,
+  },
+  migrationDir: path.resolve(dirname, 'migrations'),
+  prodMigrations: migrations,
+})
+
+const safeSqlite: typeof baseSqlite = {
+  ...baseSqlite,
+  init: (args) => {
+    const adapter = baseSqlite.init(args)
+    const originalMigrate = adapter.migrate.bind(adapter)
+    adapter.migrate = async (migrateArgs) => {
+      // Evita que producción quede bloqueada esperando confirmación (y/N) cuando SQLite se creó en modo dev
+      try {
+        const usersTable = await adapter.client.execute(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name='users'",
+        )
+        const migTable = await adapter.client.execute(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name='payload_migrations'",
+        )
+        if (usersTable.rows.length > 0 && migTable.rows.length > 0) {
+          const existingMigs = await adapter.client.execute(
+            'SELECT id, name, batch FROM payload_migrations',
+          )
+          const hasOnlyDevPush =
+            existingMigs.rows.length > 0 &&
+            existingMigs.rows.every((r) => Number(r.batch) === -1)
+          if (hasOnlyDevPush && migrations.length > 0) {
+            await adapter.client.execute({
+              sql: 'UPDATE payload_migrations SET name = ?, batch = 1 WHERE batch = -1',
+              args: [migrations[0].name],
+            })
+          }
+        }
+      } catch {
+        // Continuar con el flujo estándar de migraciones si la base está vacía
+      }
+      return originalMigrate(migrateArgs)
+    }
+    return adapter
+  },
+}
+
 export default buildConfig({
   secret: process.env.PAYLOAD_SECRET || 'wowmedia-local-dev-secret-change-in-production',
-  db: sqliteAdapter({
-    client: {
-      url: databaseUrl,
-    },
-    migrationDir: path.resolve(dirname, 'migrations'),
-    prodMigrations: migrations,
-  }),
+  db: safeSqlite,
   editor: lexicalEditor(),
   auth: {
     jwtOrder: ['JWT', 'Bearer', 'cookie'],
