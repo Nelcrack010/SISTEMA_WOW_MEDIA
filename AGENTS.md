@@ -38,3 +38,28 @@ Al inicializar Payload (`onInit`), [seed.ts](src/lib/seed.ts) crea automáticame
 - `src/lib/seed.ts` — Siembra inicial idempotente de usuarios y administrador.
 - `src/migrations/` — Migraciones SQLite para entornos de producción.
 - `src/payload.config.ts` — Configuración estándar de Payload (`buildConfig` + `sqliteAdapter`).
+- `electron/` — Proceso principal (`main.cjs`), preload (`preload.cjs`) y recursos de escritorio.
+- `scripts/` — Scripts multiplataforma para preparar iconos, paquete `standalone` y empaquetado Electron.
+
+## Aplicación de escritorio (Electron + servidor Next.js local)
+
+La aplicación puede ejecutarse y empaquetarse como programa de escritorio sin servidor externo:
+
+- **Desarrollo con Electron:**
+  ```bash
+  npm run desktop:dev
+  ```
+- **Vista previa empaquetada (`standalone`):**
+  ```bash
+  npm run desktop:preview
+  ```
+- **Generar instaladores Linux (`AppImage` y `.deb` en `dist-desktop/`):**
+  ```bash
+  npm run desktop:build:linux
+  ```
+- **Generar instalador Windows (`NSIS` y portable `.exe` en `dist-desktop/`, ejecutar en Windows):**
+  ```bash
+  npm run desktop:build:win
+  ```
+
+El servidor embebido escucha localmente en `http://127.0.0.1:38450` (compatible con Browser Source de OBS en la misma PC) y guarda la base SQLite (`wowmedia.db`), archivos de `media/` y registros en la carpeta de datos del usuario (`app.getPath('userData')`), copiando `data/wowmedia.db` la primera vez si existe.

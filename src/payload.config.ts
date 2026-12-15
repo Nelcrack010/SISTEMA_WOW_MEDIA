@@ -23,7 +23,12 @@ const databaseUrl = process.env.DATABASE_URI || `file:${defaultDbPath}`
 
 // Asegurar que exista el directorio de la base de datos local cuando se usa SQLite en archivo
 if (databaseUrl.startsWith('file:')) {
-  const filePath = databaseUrl.replace(/^file:/, '')
+  const rawPath = databaseUrl.replace(/^file:/, '')
+  const filePath = rawPath.startsWith('///')
+    ? process.platform === 'win32'
+      ? rawPath.slice(3)
+      : rawPath.slice(2)
+    : rawPath
   const resolvedPath = path.isAbsolute(filePath) ? filePath : path.resolve(projectRoot, filePath)
   fs.mkdirSync(path.dirname(resolvedPath), { recursive: true })
 }

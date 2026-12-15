@@ -1,0 +1,50 @@
+appId: live.wowmedia.desktop
+productName: WOWMEDIA LIVE
+copyright: Copyright © 2026 WOWMEDIA
+asar: true
+beforeBuild: ./scripts/before-build.cjs
+directories:
+  app: electron-bundle/app
+  output: dist-desktop
+files:
+  - electron/**/*
+  - '!electron/assets/*.svg'
+  - package.json
+extraResources:
+  - from: electron-bundle/standalone
+    to: standalone
+    filter:
+      - '**/*'
+  - from: electron-bundle/standalone/node_modules
+    to: standalone/node_modules
+    filter:
+      - '**/*'
+  - from: electron-bundle/seed
+    to: seed
+    filter:
+      - '**/*'
+linux:
+  executableName: wowmedia-live
+  icon: electron/assets/icon.png
+  category: AudioVideo
+  maintainer: WOWMEDIA <admin@wowmedia.live>
+  syncDesktopName: true
+  target:
+    - AppImage
+    - deb
+win:
+  icon: electron/assets/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  perMachine: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: WOWMEDIA LIVE

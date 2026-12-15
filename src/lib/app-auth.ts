@@ -14,7 +14,8 @@ async function shouldUseSecureCookie(): Promise<boolean> {
   if (forwardedProto) {
     return forwardedProto.split(',')[0].trim() === 'https'
   }
-  return process.env.NEXT_PUBLIC_SITE_URL?.startsWith('https://') ?? false
+  const siteUrl = process.env.WOWMEDIA_SITE_URL || process.env.NEXT_PUBLIC_SITE_URL
+  return siteUrl?.startsWith('https://') ?? false
 }
 
 export async function loginAppUser(username: string, password: string) {
