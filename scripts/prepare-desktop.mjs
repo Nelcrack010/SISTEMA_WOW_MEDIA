@@ -125,6 +125,16 @@ export async function prepareStandaloneBundle() {
 
   cleanRuntimeArtifacts(standaloneDest)
 
+  // Incluir el worker de TikTok Live en el bundle standalone
+  const tikTokWorkerSrc = path.join(projectRoot, 'electron', 'tiktok-worker.mjs')
+  if (fs.existsSync(tikTokWorkerSrc)) {
+    fs.copyFileSync(tikTokWorkerSrc, path.join(standaloneDest, 'tiktok-worker.mjs'))
+  }
+  const tikTokWorkerCjs = path.join(projectRoot, 'electron', 'tiktok-worker.cjs')
+  if (fs.existsSync(tikTokWorkerCjs)) {
+    fs.copyFileSync(tikTokWorkerCjs, path.join(standaloneDest, 'tiktok-worker.cjs'))
+  }
+
   fs.mkdirSync(seedDestDir, { recursive: true })
   if (fs.existsSync(seedDbSrc) && fs.statSync(seedDbSrc).size > 0) {
     fs.copyFileSync(seedDbSrc, path.join(seedDestDir, 'wowmedia.db'))

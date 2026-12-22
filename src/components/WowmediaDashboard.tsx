@@ -35,6 +35,7 @@ import {
 import { ReportsView } from './dashboard/ReportsView'
 import { UserView } from './dashboard/UserView'
 import { WidgetsView } from './dashboard/WidgetsView'
+import { TikTokConnector } from './dashboard/TikTokConnector'
 import { Button, Icon, type IconName } from './dashboard/ui'
 
 const TABS: { name: Tab; icon: IconName }[] = [
@@ -1094,17 +1095,7 @@ export default function WowmediaDashboard({
 
         <span className="divider" />
 
-        <Button
-          tone={state.connected ? 'default' : 'primary'}
-          onClick={() => setState((prev) => ({ ...prev, connected: true }))}
-        >
-          {state.connected ? 'Reconectar' : 'Conectar'}
-        </Button>
-
-        <div className={`connection-status ${state.connected ? 'connected' : ''}`}>
-          <i />
-          {state.connected ? 'Conectado · Ruta 2' : 'Sin conexión'}
-        </div>
+        <TikTokConnector room={state.room} />
 
         <span className={`sync-pill ${syncStatus}`}>
           {syncStatus === 'saving'

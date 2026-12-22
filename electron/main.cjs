@@ -12,8 +12,10 @@ const MAX_LOG_BYTES = 2 * 1024 * 1024
 
 let mainWindow = null
 let serverProcess = null
+let tikTokWorker = null
 let isQuitting = false
 let activeContext = null
+let internalToken = null
 
 // Evita abrir múltiples instancias que compitan por el mismo puerto y archivo SQLite
 const gotSingleInstanceLock = app.requestSingleInstanceLock()
@@ -183,6 +185,118 @@ async function waitForServerReady(siteUrl, childProc, recentLogs) {
   )
 }
 
+// ---------------------------------------------------------------------------
+// Worker TikTok Live Connector
+// ---------------------------------------------------------------------------
+
+function resolveTikTokWorkerPath() {
+  if (app.isPackaged) {
+    return path.join(process.resourcesPath, 'standalone', 'tiktok-worker.cjs')
+  }
+  const devPath = path.join(__dirname, 'tiktok-worker.cjs')
+  if (fs.existsSync(devPath)) return devPath
+  return path.join(__dirname, '..', 'electron-bundle', 'standalone', 'tiktok-worker.cjs')
+}
+
+function pushEventToNextServer(event, siteUrl, token) {
+  const body = JSON.stringify(event)
+  const options = {
+    hostname: HOSTNAME,
+    port: new URL(siteUrl).port || 80,
+    path: '/api/wowmedia/tiktok-push',
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Content-Length': Buffer.byteLength(body),
+      'x-internal-token': token,
+    },
+  }
+  const req = http.request(options)
+  req.on('error', () => { /* reintentar en próximo evento */ })
+  req.write(body)
+  req.end()
+}
+
+/**
+ * Levanta un servidor HTTP mínimo en un puerto libre para recibir comandos
+ * del proceso Next.js standalone y reenviarlos al worker via IPC.
+ * Devuelve el puerto asignado.
+ */
+function startControlServer(token) {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      if (req.method !== 'POST' || req.url !== '/tiktok-cmd') {
+        res.writeHead(404).end()
+        return
+      }
+      const auth = req.headers['x-internal-token']
+      if (token && auth !== token) {
+        res.writeHead(401).end()
+        return
+      }
+      let body = ''
+      req.on('data', (chunk) => { body += chunk })
+      req.on('end', () => {
+        try {
+          const cmd = JSON.parse(body)
+          if (tikTokWorker && tikTokWorker.exitCode === null) {
+            tikTokWorker.send(cmd)
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"ok":true}')
+        } catch {
+          res.writeHead(400).end()
+        }
+      })
+    })
+    server.listen(0, '127.0.0.1', () => {
+      const port = server.address()?.port
+      resolve(port)
+    })
+    server.on('error', reject)
+  })
+}
+
+function startTikTokWorker(siteUrl, token) {
+  if (tikTokWorker) stopTikTokWorker()
+
+  const workerPath = resolveTikTokWorkerPath()
+  if (!fs.existsSync(workerPath)) {
+    console.warn('[TikTok] Worker no encontrado en:', workerPath)
+    return
+  }
+
+  tikTokWorker = spawn(process.execPath, [workerPath], {
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    windowsHide: true,
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_ENV: process.env.NODE_ENV || 'production' },
+  })
+
+  tikTokWorker.stdout?.on('data', (d) => console.log('[TikTok worker]', d.toString().trim()))
+  tikTokWorker.stderr?.on('data', (d) => console.warn('[TikTok worker err]', d.toString().trim()))
+
+  tikTokWorker.on('message', (msg) => {
+    if (!msg?.type) return
+    pushEventToNextServer(msg, siteUrl, token)
+  })
+
+  tikTokWorker.on('exit', (code) => {
+    console.log(`[TikTok worker] Proceso terminó con código ${code}`)
+    if (tikTokWorker) tikTokWorker = null
+  })
+
+  console.log('[TikTok] Worker iniciado.')
+}
+
+function stopTikTokWorker() {
+  if (!tikTokWorker || tikTokWorker.exitCode !== null) return
+  const w = tikTokWorker
+  tikTokWorker = null
+  try { w.send({ type: 'disconnect' }) } catch { /* ignorar */ }
+  setTimeout(() => {
+    if (w.exitCode === null) try { w.kill('SIGTERM') } catch { /* ignorar */ }
+  }, 1500).unref()
+}
+
 /**
  * Arranca el servidor Next.js standalone utilizando el runtime Node embebido en Electron.
  */
@@ -210,6 +324,10 @@ async function startEmbeddedServer(storage) {
   // Evitar heredar flags de depuración incompatibles cuando ELECTRON_RUN_AS_NODE está activo
   delete env.NODE_OPTIONS
 
+  // Token interno para que el worker TikTok pueda hacer push al servidor Next.js
+  internalToken = crypto.randomBytes(24).toString('hex')
+  const ctrlPort = await startControlServer(internalToken)
+
   const recentLogs = []
   const pushLog = (chunk) => {
     const text = chunk.toString()
@@ -232,6 +350,8 @@ async function startEmbeddedServer(storage) {
       WOWMEDIA_MEDIA_DIR: storage.mediaDir,
       WOWMEDIA_SITE_URL: siteUrl,
       PAYLOAD_SECRET: storage.payloadSecret,
+      WOWMEDIA_INTERNAL_TOKEN: internalToken,
+      WOWMEDIA_ELECTRON_CTRL_PORT: String(ctrlPort),
     },
   })
 
@@ -414,6 +534,18 @@ app.whenReady().then(async () => {
     if (!isQuitting && !win.isDestroyed()) {
       await win.loadURL(siteUrl)
     }
+    // Iniciar el worker TikTok una vez el servidor Next.js está listo
+    startTikTokWorker(siteUrl, internalToken)
+    console.log(`[TikTok] Worker y servidor de control activos`)
+
+    // En modo dev el servidor Next.js ya corría sin WOWMEDIA_ELECTRON_CTRL_PORT.
+    // Escribirlo en userData para que el conector lo descubra en la siguiente petición.
+    if (process.env.WOWMEDIA_DEV_URL) {
+      try {
+        const ctrlFile = path.join(app.getPath('userData'), 'ctrl-port.txt')
+        fs.writeFileSync(ctrlFile, String(ctrlPort))
+      } catch { /* ignorar */ }
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     dialog.showErrorBox(
@@ -427,6 +559,7 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   isQuitting = true
+  stopTikTokWorker()
   stopEmbeddedServer()
 })
 

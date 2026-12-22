@@ -34,14 +34,27 @@ function normalizeLiveState(raw: Partial<WowmediaLiveState> | null): WowmediaLiv
  * Lee el estado operativo en vivo desde SQLite (tabla payload_kv).
  */
 export async function getLiveState(): Promise<WowmediaLiveState> {
-  const payload = await getPayloadClient()
-  const stored = await payload.kv.get<Partial<WowmediaLiveState>>(LIVE_STATE_KEY)
-  if (!stored) {
-    const initial = createInitialLiveState()
-    await payload.kv.set(LIVE_STATE_KEY, initial)
-    return initial
+  try {
+    const payload = await getPayloadClient()
+    const stored = await payload.kv.get<Partial<WowmediaLiveState>>(LIVE_STATE_KEY)
+    if (!stored) {
+      const initial = createInitialLiveState()
+      // Intentar persistir el estado inicial; si falla (p.ej. tabla aún no creada en el
+      // primer arranque), simplemente devolver el estado en memoria.
+      try {
+        await payload.kv.set(LIVE_STATE_KEY, initial)
+      } catch {
+        // La tabla puede no existir todavía durante el arranque inicial; se persistirá
+        // en el próximo PUT del panel.
+      }
+      return initial
+    }
+    return normalizeLiveState(stored)
+  } catch (error) {
+    // Protección ante cualquier fallo de base de datos en el arranque
+    console.warn('getLiveState: usando estado inicial en memoria por error de BD:', error)
+    return createInitialLiveState()
   }
-  return normalizeLiveState(stored)
 }
 
 /**
