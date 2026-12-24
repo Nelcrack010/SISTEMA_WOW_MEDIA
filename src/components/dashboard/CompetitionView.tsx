@@ -46,35 +46,35 @@ function GameControls({
       <div className="mechanics-row">
         <button
           type="button"
-          className={mech.fog ? 'enabled' : ''}
+          className={`mech-fog ${mech.fog ? 'enabled' : ''}`}
           onClick={() => onToggleFog(event)}
           disabled={!isActive}
         >
-          <Icon name="fog" />
+          <Icon name="fog" size={14} />
           Niebla
         </button>
         <button
           type="button"
-          className={mech.frozen ? 'enabled' : ''}
+          className={`mech-freeze ${mech.frozen ? 'enabled' : ''}`}
           onClick={() => onToggleFreeze(event)}
           disabled={!isActive}
         >
-          <Icon name="snow" />
+          <Icon name="snow" size={14} />
           Congelados
         </button>
-        <span>
+        <span className={mech.fog || mech.frozen ? 'mech-active-note' : ''}>
           {mech.fog && mech.frozen
             ? 'Niebla + Congelados activos en OBS'
             : mech.fog
               ? 'Niebla activa (puntajes ocultos en OBS)'
               : mech.frozen
                 ? 'Marcador congelado en OBS'
-                : 'Efectos listos'}
+                : 'Efectos OBS listos para activar'}
         </span>
       </div>
 
       <div className="control-buttons compact-controls">
-        <Button disabled={!isActive} onClick={() => onTimerControl(event, 'idle')}>
+        <Button icon="rotate" disabled={!isActive} onClick={() => onTimerControl(event, 'idle')}>
           Listo
         </Button>
         <Button
@@ -86,6 +86,7 @@ function GameControls({
           Iniciar
         </Button>
         <Button
+          icon="pause"
           disabled={!isActive || status !== 'running'}
           onClick={() => onTimerControl(event, 'paused')}
         >
@@ -100,7 +101,7 @@ function GameControls({
         </Button>
       </div>
 
-      <div className="multiplier-module">
+      <div className={`multiplier-module ${mech.multiplierActive ? 'is-active' : ''}`}>
         <div>
           <span className="multiplier-badge">x{mech.multiplierFactor}</span>
           <div>
@@ -121,7 +122,12 @@ function GameControls({
             {mech.multiplierGiftProgress} / {mech.multiplierTargetGifts}
           </strong>
         </div>
-        <Button disabled={!isActive} onClick={() => onActivateMultiplier(event)}>
+        <Button
+          tone={mech.multiplierActive ? 'primary' : 'default'}
+          icon="zap"
+          disabled={!isActive}
+          onClick={() => onActivateMultiplier(event)}
+        >
           {mech.multiplierActive
             ? `Activo (${mech.multiplierSecondsLeft}s)`
             : `Activar x${mech.multiplierFactor}`}

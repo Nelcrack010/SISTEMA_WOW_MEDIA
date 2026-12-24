@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from 'react'
 import { OBS_SLUGS, formatClock } from '@/lib/wowmedia-defaults'
-import type { EventName, EventTimerState, Participant } from '@/types/wowmedia'
+import type { EventName, EventTimerState, GiftCatalogItem, Participant } from '@/types/wowmedia'
 
 export type IconName =
   | 'live'
@@ -28,6 +28,15 @@ export type IconName =
   | 'snow'
   | 'check'
   | 'trash'
+  | 'warning'
+  | 'zap'
+  | 'pause'
+  | 'rotate'
+  | 'external'
+  | 'x'
+  | 'minus'
+  | 'logout'
+  | 'sparkles'
 
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   const paths: Record<IconName, ReactNode> = {
@@ -134,6 +143,44 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
         <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" />
       </>
     ),
+    warning: (
+      <>
+        <path d="M12 9v4M12 17h.01" />
+        <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
+      </>
+    ),
+    zap: <path d="M13 2 3 14h7l-1 8 10-12h-7l1-8Z" />,
+    pause: (
+      <>
+        <rect x="6" y="4" width="4" height="16" rx="1" />
+        <rect x="14" y="4" width="4" height="16" rx="1" />
+      </>
+    ),
+    rotate: (
+      <>
+        <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+        <path d="M3 3v5h5" />
+      </>
+    ),
+    external: (
+      <>
+        <path d="M15 3h6v6M10 14 21 3" />
+        <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+      </>
+    ),
+    x: <path d="M18 6 6 18M6 6l12 12" />,
+    minus: <path d="M5 12h14" />,
+    logout: (
+      <>
+        <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+        <path d="m16 17 5-5-5-5M21 12H9" />
+      </>
+    ),
+    sparkles: (
+      <>
+        <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z" />
+      </>
+    ),
   }
 
   return (
@@ -153,20 +200,163 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   )
 }
 
+/**
+ * Logo compacto de TikTok para identificar cuentas y regalos vinculados.
+ */
+export function TikTokLogo({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="#25F4EE"
+        d="M16.6 5.8A4.28 4.28 0 0 1 15.54 3h-3.1v12.4a2.59 2.59 0 1 1-1.82-2.47V9.77a5.7 5.7 0 1 0 4.92 5.65V9.13a7.34 7.34 0 0 0 4.3 1.38V7.4a4.28 4.28 0 0 1-3.24-1.6Z"
+        transform="translate(-0.7 -0.4)"
+      />
+      <path
+        fill="#FE2C55"
+        d="M16.6 5.8A4.28 4.28 0 0 1 15.54 3h-3.1v12.4a2.59 2.59 0 1 1-1.82-2.47V9.77a5.7 5.7 0 1 0 4.92 5.65V9.13a7.34 7.34 0 0 0 4.3 1.38V7.4a4.28 4.28 0 0 1-3.24-1.6Z"
+        transform="translate(0.6 0.4)"
+      />
+      <path
+        fill="#101528"
+        d="M16.6 5.8A4.28 4.28 0 0 1 15.54 3h-3.1v12.4a2.59 2.59 0 1 1-1.82-2.47V9.77a5.7 5.7 0 1 0 4.92 5.65V9.13a7.34 7.34 0 0 0 4.3 1.38V7.4a4.28 4.28 0 0 1-3.24-1.6Z"
+      />
+    </svg>
+  )
+}
+
+const GIFT_FALLBACK_SYMBOLS: Record<string, string> = {
+  rosa: '🌹',
+  'rosa x10': '💐',
+  corazon: '💖',
+  tiktok: '🎵',
+  helado: '🍦',
+  microfono: '🎤',
+  confeti: '🎉',
+  perfume: '🧴',
+  gafas: '🕶️',
+  corona: '👑',
+  'fuego artificial': '🎆',
+  diamante: '💎',
+  galaxia: '🌌',
+  cohete: '🚀',
+  leon: '🦁',
+  castillo: '🏰',
+  dragon: '🐉',
+  'universo tiktok': '🪐',
+}
+
+export function normalizeGiftKey(name: string): string {
+  return name
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+}
+
+export function resolveGiftIconUrl(
+  giftName: string,
+  catalog?: GiftCatalogItem[],
+  explicitUrl?: string,
+): string | undefined {
+  if (explicitUrl) return explicitUrl
+  if (!catalog) return undefined
+  const key = normalizeGiftKey(giftName)
+  return (
+    catalog.find((g) => normalizeGiftKey(g.name) === key)?.iconUrl ??
+    catalog.find(
+      (g) =>
+        normalizeGiftKey(g.name).includes(key) || key.includes(normalizeGiftKey(g.name)),
+    )?.iconUrl
+  )
+}
+
+/**
+ * Icono visual de un regalo de TikTok: prioriza la imagen real extraída de TikTok CDN.
+ */
+export function GiftBadgeIcon({
+  name,
+  iconUrl,
+  size = 24,
+  className = '',
+}: {
+  name: string
+  iconUrl?: string
+  size?: number
+  className?: string
+}) {
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    setFailed(false)
+  }, [iconUrl])
+
+  if (iconUrl && !failed) {
+    return (
+      <img
+        src={iconUrl}
+        alt={name}
+        title={name}
+        width={size}
+        height={size}
+        className={`tiktok-gift-img ${className}`.trim()}
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(true)}
+      />
+    )
+  }
+
+  const key = normalizeGiftKey(name)
+  const fallback =
+    GIFT_FALLBACK_SYMBOLS[key] ??
+    Object.entries(GIFT_FALLBACK_SYMBOLS).find(([k]) => key.includes(k))?.[1] ??
+    '🎁'
+
+  return (
+    <span
+      className={`tiktok-gift-fallback ${className}`.trim()}
+      style={{ width: size, height: size, fontSize: Math.max(12, Math.round(size * 0.72)) }}
+      title={name}
+      aria-label={name}
+    >
+      {fallback}
+    </span>
+  )
+}
+
 export function Avatar({
   person,
   size = 40,
 }: {
-  person: Pick<Participant, 'name' | 'id'>
+  person: Pick<Participant, 'name' | 'id' | 'avatarUrl'>
   size?: number
 }) {
-  const colors = ['#EDE9FE', '#DBEAFE', '#FCE7F3', '#DCFCE7', '#FEF3C7', '#FFE4E6']
+  const [imgFailed, setImgFailed] = useState(false)
+  const colors = ['#EDE9FE', '#DBEAFE', '#FCE7F3', '#D1FAE5', '#FEF3C7', '#FFE4E6']
+  const showImage = Boolean(person.avatarUrl && !imgFailed)
+
+  useEffect(() => {
+    setImgFailed(false)
+  }, [person.avatarUrl])
+
   return (
     <div
-      className="avatar"
-      style={{ width: size, height: size, background: colors[(person.id - 1) % colors.length] }}
+      className={`avatar ${showImage ? 'has-photo' : ''}`}
+      style={{
+        width: size,
+        height: size,
+        background: colors[(Math.max(1, person.id) - 1) % colors.length],
+      }}
     >
-      {person.name.slice(0, 2).toUpperCase()}
+      {showImage ? (
+        <img
+          src={person.avatarUrl}
+          alt={person.name}
+          referrerPolicy="no-referrer"
+          onError={() => setImgFailed(true)}
+        />
+      ) : (
+        person.name.slice(0, 2).toUpperCase()
+      )}
     </div>
   )
 }
@@ -223,7 +413,9 @@ export function ObsUrl({ event }: { event: EventName }) {
   return (
     <div className="event-obs">
       <span>
-        <Icon name="link" size={14} />
+        <span className="event-obs-icon">
+          <Icon name="link" size={15} />
+        </span>
         <span>
           <small>URL OBS independiente</small>
           <strong>{url}</strong>
@@ -231,10 +423,10 @@ export function ObsUrl({ event }: { event: EventName }) {
       </span>
       <div className="event-obs-actions">
         <a className="btn btn-default" href={path} target="_blank" rel="noreferrer">
-          Abrir OBS
+          <Icon name="external" size={14} /> Abrir OBS
         </a>
-        <Button icon={copied ? 'check' : 'copy'} onClick={handleCopy}>
-          {copied ? 'Copiada' : 'Copiar'}
+        <Button tone={copied ? 'primary' : 'default'} icon={copied ? 'check' : 'copy'} onClick={handleCopy}>
+          {copied ? 'Copiada' : 'Copiar URL'}
         </Button>
       </div>
     </div>
@@ -248,6 +440,7 @@ export function WidgetPerson({
   hideScore = false,
   hideName = false,
   displayScore,
+  giftCatalog,
 }: {
   person: Participant
   rank?: number
@@ -255,8 +448,10 @@ export function WidgetPerson({
   hideScore?: boolean
   hideName?: boolean
   displayScore?: number
+  giftCatalog?: GiftCatalogItem[]
 }) {
   const score = displayScore ?? person.score
+  const giftUrl = resolveGiftIconUrl(person.gift, giftCatalog, person.giftIconUrl)
   return (
     <div className={`widget-person ${muted ? 'muted' : ''}`}>
       {rank && (
@@ -268,9 +463,8 @@ export function WidgetPerson({
       <Avatar person={person} size={48} />
       <strong>{hideName ? 'Participante' : person.name}</strong>
       <small>{hideName ? '@oculto' : person.user}</small>
-      <span>
-        <Icon name="gift" size={12} />
-        {person.gift}
+      <span className="widget-gift-chip" title={person.gift}>
+        <GiftBadgeIcon name={person.gift} iconUrl={giftUrl} size={20} />
       </span>
       <b>{hideScore ? '??? pts' : `${score.toLocaleString('es-CO')} pts`}</b>
     </div>
@@ -331,7 +525,7 @@ export function EditableTimer({
           : 'LISTO'
 
   return (
-    <div className={`editable-timer variant-${variant}`}>
+    <div className={`editable-timer variant-${variant} status-${timer.status}`}>
       <div className={`game-timer ${variant === 'small' ? 'small' : variant === 'horizontal' ? 'horizontal' : ''}`}>
         <span>
           {label} · <em>{statusText}</em>
@@ -344,8 +538,8 @@ export function EditableTimer({
             onClick={() => setEditing((prev) => !prev)}
             title="Editar tiempo de esta dinámica"
           >
-            <Icon name="edit" size={12} />
-            <span>Editar tiempo</span>
+            <Icon name={editing ? 'x' : 'edit'} size={12} />
+            <span>{editing ? 'Cerrar' : 'Editar tiempo'}</span>
           </button>
         </div>
       </div>

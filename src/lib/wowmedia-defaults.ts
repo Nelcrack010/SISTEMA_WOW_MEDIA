@@ -7,6 +7,7 @@ import type {
   GiftEvent,
   ObsWidgetConfig,
   Participant,
+  RoomInfo,
   SessionReportRecord,
   TeamId,
   WowmediaLiveState,
@@ -34,7 +35,109 @@ export const SLUG_TO_EVENT: Record<string, EventName> = Object.fromEntries(
   Object.entries(OBS_SLUGS).map(([event, slug]) => [slug, event as EventName]),
 ) as Record<string, EventName>
 
-export const TIKTOK_ROOMS = ['@planawow', '@wowtalentos', '@creadoreslatam'] as const
+export const TIKTOK_ROOMS = [
+  '@planawow',
+  '@wowtalentos',
+  '@creadoreslatam',
+  '@sweetdance',
+  '@Xman',
+  '@Wowman',
+  '@GirlDance',
+] as const
+
+/**
+ * Construye el listado inicial de salas con miembros propios por cuenta de TikTok.
+ */
+export function createInitialRooms(primaryParticipants?: Participant[]): RoomInfo[] {
+  const mainMembers = primaryParticipants ?? createInitialParticipants()
+
+  const roomSeeds: Array<{ handle: string; name: string; members: Array<{ name: string; user: string; gift: string; teamId: TeamId }> }> = [
+    {
+      handle: '@planawow',
+      name: 'Plana WOW',
+      members: [],
+    },
+    {
+      handle: '@wowtalentos',
+      name: 'WOW Talentos',
+      members: [
+        { name: 'Lucía', user: '@lucia.wow', gift: 'Rosa', teamId: 'rosa' },
+        { name: 'Mateo', user: '@mateo.live', gift: 'Corazón', teamId: 'azul' },
+        { name: 'Sofía', user: '@sofia.tv', gift: 'Confeti', teamId: 'morado' },
+      ],
+    },
+    {
+      handle: '@creadoreslatam',
+      name: 'Creadores Latam',
+      members: [
+        { name: 'Diego', user: '@diego.latam', gift: 'Galaxia', teamId: 'azul' },
+        { name: 'Valentina', user: '@vale.creadora', gift: 'Perfume', teamId: 'rosa' },
+      ],
+    },
+    {
+      handle: '@sweetdance',
+      name: 'Sweet Dance',
+      members: [
+        { name: 'Sweet Dance Host', user: '@sweetdance', gift: 'Galaxia', teamId: 'rosa' },
+        { name: 'Mía Dance', user: '@mia.sweetdance', gift: 'Rosa', teamId: 'rosa' },
+        { name: 'Kira', user: '@kira.dance', gift: 'Corazón', teamId: 'azul' },
+      ],
+    },
+    {
+      handle: '@Xman',
+      name: 'Xman',
+      members: [
+        { name: 'Xman', user: '@Xman', gift: 'León', teamId: 'azul' },
+        { name: 'Alex X', user: '@alex.xman', gift: 'Cohete', teamId: 'azul' },
+        { name: 'Bruno', user: '@bruno.xman', gift: 'TikTok', teamId: 'morado' },
+      ],
+    },
+    {
+      handle: '@Wowman',
+      name: 'Wowman',
+      members: [
+        { name: 'Wowman', user: '@Wowman', gift: 'Corona', teamId: 'morado' },
+        { name: 'Santi', user: '@santi.wowman', gift: 'Diamante', teamId: 'rosa' },
+        { name: 'Leo', user: '@leo.wowman', gift: 'Confeti', teamId: 'azul' },
+      ],
+    },
+    {
+      handle: '@GirlDance',
+      name: 'GirlDance',
+      members: [
+        { name: 'GirlDance', user: '@GirlDance', gift: 'Universo TikTok', teamId: 'rosa' },
+        { name: 'Paula', user: '@paula.girldance', gift: 'Perfume', teamId: 'rosa' },
+        { name: 'Daniela', user: '@dani.girldance', gift: 'Rosa x10', teamId: 'morado' },
+      ],
+    },
+  ]
+
+  return roomSeeds.map((seed, index) => {
+    const participants: Participant[] =
+      index === 0
+        ? mainMembers
+        : seed.members.map((m, idx) => ({
+            id: idx + 1,
+            name: m.name,
+            user: m.user,
+            gift: m.gift,
+            score: 0,
+            active: true,
+            wins: 0,
+            teamId: m.teamId,
+            potatoStatus: idx === 0 ? 'turno' : 'espera',
+            tiktokUrl: `https://www.tiktok.com/${m.user}`,
+          }))
+
+    return {
+      id: seed.handle.toLowerCase(),
+      handle: seed.handle,
+      name: seed.name,
+      tiktokUrl: `https://www.tiktok.com/${seed.handle}`,
+      participants,
+    }
+  })
+}
 
 const FEATURED_PARTICIPANTS: Array<{
   name: string
@@ -265,16 +368,19 @@ export function createInitialLiveState(): WowmediaLiveState {
     ObsWidgetConfig
   >
 
+  const participants = createInitialParticipants()
+
   return {
     version: 1,
     updatedAt: new Date().toISOString(),
     room: '@planawow',
+    rooms: createInitialRooms(participants),
     connected: true,
     sessionSeconds: 4462, // 01:14:22
     totalEventsCount: 284,
     activeEvent: 'VS',
     selectedEvent: 'Activaciones',
-    participants: createInitialParticipants(),
+    participants,
     giftCatalog: INITIAL_GIFT_CATALOG,
     giftEvents: INITIAL_GIFT_EVENTS,
     timers,

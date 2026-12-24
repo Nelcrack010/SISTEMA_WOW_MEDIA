@@ -1,9 +1,10 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { EVENT_NAMES, formatClock, parseClockToSeconds } from '@/lib/wowmedia-defaults'
 import type { EventConfigItem, EventName, Participant, WowmediaLiveState } from '@/types/wowmedia'
-import { Avatar, Button, Icon } from './ui'
+import type { TikTokProfilePreview } from './TikTokConnector'
+import { Avatar, Button, GiftBadgeIcon, Icon, resolveGiftIconUrl } from './ui'
 
 /**
  * Vista de preparación y configuración por dinámica con edición de tiempos, reglas y participantes.
@@ -15,6 +16,10 @@ export function ConfigurationView({
   onAddParticipant,
   onUpdateParticipant,
   onToggleParticipant,
+  onSyncParticipant,
+  onSyncAllParticipants,
+  syncingParticipantId,
+  syncingAllParticipants,
   onUpdateConfig,
   onUpdateDefaultDuration,
   onApplyToAll,
@@ -22,9 +27,17 @@ export function ConfigurationView({
   state: WowmediaLiveState
   onEditParticipants: () => void
   onOpenCatalog: () => void
-  onAddParticipant: (user: string) => void
+  onAddParticipant: (
+    user: string,
+    name?: string,
+    meta?: { avatarUrl?: string; verified?: boolean },
+  ) => void
   onUpdateParticipant: (id: number, patch: Partial<Participant>) => void
   onToggleParticipant: (id: number) => void
+  onSyncParticipant: (participantId: number, handleOverride?: string) => void
+  onSyncAllParticipants: () => void
+  syncingParticipantId: number | null
+  syncingAllParticipants: boolean
   onUpdateConfig: (event: EventName, patch: Partial<EventConfigItem>) => void
   onUpdateDefaultDuration: (event: EventName, nextDuration: number) => void
   onApplyToAll: (sourceEvent: EventName) => void
@@ -32,7 +45,35 @@ export function ConfigurationView({
   const [competition, setCompetition] = useState<EventName>('Activaciones')
   const [syncedNotice, setSyncedNotice] = useState(false)
   const [tiktokInput, setTiktokInput] = useState('')
+  const [lookupResult, setLookupResult] = useState<TikTokProfilePreview | null>(null)
+  const [lookingUp, setLookingUp] = useState(false)
   const [durationDraft, setDurationDraft] = useState<string | null>(null)
+
+  useEffect(() => {
+    const clean = tiktokInput.trim().replace(/^@+/, '')
+    if (clean.length < 2) {
+      setLookupResult(null)
+      setLookingUp(false)
+      return
+    }
+    const timer = window.setTimeout(async () => {
+      setLookingUp(true)
+      try {
+        const res = await fetch(
+          `/api/wowmedia/tiktok-profile?username=${encodeURIComponent(clean)}`,
+          { cache: 'no-store' },
+        )
+        if (!res.ok) return
+        const data = (await res.json()) as { profile?: TikTokProfilePreview }
+        setLookupResult(data.profile ?? null)
+      } catch {
+        setLookupResult(null)
+      } finally {
+        setLookingUp(false)
+      }
+    }, 550)
+    return () => window.clearTimeout(timer)
+  }, [tiktokInput])
 
   const cfg = state.configs[competition]
   const activeCount = state.participants.filter((p) => p.active).length
@@ -49,12 +90,39 @@ export function ConfigurationView({
     setDurationDraft(null)
   }
 
-  function handleLinkProfile() {
-    const trimmed = tiktokInput.trim()
+  async function handleLinkProfile() {
+    const trimmed = tiktokInput.trim().replace(/^@+/, '')
     if (!trimmed) return
-    const handle = trimmed.startsWith('@') ? trimmed : `@${trimmed}`
-    onAddParticipant(handle)
+
+    let profile = lookupResult && lookupResult.username.toLowerCase() === trimmed.toLowerCase()
+      ? lookupResult
+      : null
+
+    if (!profile) {
+      setLookingUp(true)
+      try {
+        const res = await fetch(
+          `/api/wowmedia/tiktok-profile?username=${encodeURIComponent(trimmed)}`,
+          { cache: 'no-store' },
+        )
+        if (res.ok) {
+          const data = (await res.json()) as { profile?: TikTokProfilePreview }
+          profile = data.profile ?? null
+        }
+      } catch {
+        // Fallback al handle ingresado
+      } finally {
+        setLookingUp(false)
+      }
+    }
+
+    const finalHandle = `@${profile?.username || trimmed}`
+    onAddParticipant(finalHandle, profile?.found ? profile.displayName : undefined, {
+      avatarUrl: profile?.avatarUrl,
+      verified: profile?.verified,
+    })
     setTiktokInput('')
+    setLookupResult(null)
   }
 
   function handleApplyAll() {
@@ -123,9 +191,18 @@ export function ConfigurationView({
                 {activeCount} activos · {state.participants.length} vinculados · altas y bajas sin reinicio
               </p>
             </div>
-            <Button icon="plus" onClick={onEditParticipants}>
-              Gestionar
-            </Button>
+            <div className="panel-head-tools">
+              <Button
+                icon="link"
+                disabled={syncingAllParticipants}
+                onClick={onSyncAllParticipants}
+              >
+                {syncingAllParticipants ? 'Vinculando…' : 'Vincular todos'}
+              </Button>
+              <Button icon="plus" onClick={onEditParticipants}>
+                Gestionar
+              </Button>
+            </div>
           </div>
 
           <div className="tiktok-lookup">
@@ -143,8 +220,34 @@ export function ConfigurationView({
                 placeholder="@usuario de TikTok"
               />
             </div>
-            <Button onClick={handleLinkProfile}>Vincular perfil</Button>
+            <Button tone="primary" onClick={handleLinkProfile} disabled={lookingUp || !tiktokInput.trim()}>
+              {lookingUp ? 'Buscando…' : 'Vincular perfil'}
+            </Button>
           </div>
+
+          {lookupResult?.found && (
+            <div className="tiktok-lookup-preview">
+              <Avatar
+                person={{ id: 1, name: lookupResult.displayName, avatarUrl: lookupResult.avatarUrl }}
+                size={36}
+              />
+              <div>
+                <strong>
+                  {lookupResult.displayName}
+                  {lookupResult.verified && <em className="verified-badge">✓</em>}
+                </strong>
+                <small>
+                  @{lookupResult.username}
+                  {typeof lookupResult.followers === 'number'
+                    ? ` · ${lookupResult.followers.toLocaleString('es-CO')} seguidores`
+                    : ''}
+                </small>
+              </div>
+              <span className={`tiktok-live-chip ${lookupResult.isLive ? 'live' : ''}`}>
+                {lookupResult.isLive ? 'EN VIVO' : 'Verificado'}
+              </span>
+            </div>
+          )}
 
           {state.participants.slice(0, 6).map((p) => (
             <div className="assign-row" key={p.id}>
@@ -153,21 +256,63 @@ export function ConfigurationView({
                 <strong>
                   {p.name}
                   <em>{p.active ? 'En vivo' : 'Pausa'}</em>
+                  {p.tiktokLinked && <em className="linked-em">TikTok ✓</em>}
+                  {p.isLive && <em className="participant-live-pill">LIVE</em>}
                 </strong>
-                <small>{p.user}</small>
+                <div className="inline-handle-editor">
+                  <input
+                    aria-label={`Usuario de TikTok de ${p.name}`}
+                    value={p.user}
+                    onChange={(e) =>
+                      onUpdateParticipant(p.id, {
+                        user: e.target.value.startsWith('@') ? e.target.value : `@${e.target.value}`,
+                        tiktokLinked: false,
+                      })
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        onSyncParticipant(p.id, p.user)
+                      }
+                    }}
+                    placeholder="@usuario"
+                  />
+                  <button
+                    type="button"
+                    className={`tiktok-sync-btn ${p.tiktokLinked ? 'linked' : ''}`}
+                    disabled={syncingParticipantId === p.id}
+                    onClick={() => onSyncParticipant(p.id, p.user)}
+                    title={`Vincular cuenta real de ${p.name}`}
+                  >
+                    {syncingParticipantId === p.id ? '…' : p.tiktokLinked ? 'Re-vincular' : 'Vincular'}
+                  </button>
+                </div>
               </div>
-              <select
-                aria-label={`Regalo destacado de ${p.name}`}
-                className="gift-select"
-                value={p.gift}
-                onChange={(e) => onUpdateParticipant(p.id, { gift: e.target.value })}
-              >
-                {state.giftCatalog.map((g) => (
-                  <option key={g.id} value={g.name}>
-                    {g.name} ({g.points} pts)
-                  </option>
-                ))}
-              </select>
+              <div className="config-gift-cell">
+                <GiftBadgeIcon
+                  name={p.gift}
+                  iconUrl={resolveGiftIconUrl(p.gift, state.giftCatalog, p.giftIconUrl)}
+                  size={28}
+                />
+                <select
+                  aria-label={`Regalo destacado de ${p.name}`}
+                  className="gift-select"
+                  value={p.gift}
+                  onChange={(e) => {
+                    const selected = state.giftCatalog.find((g) => g.name === e.target.value)
+                    onUpdateParticipant(p.id, {
+                      gift: e.target.value,
+                      giftIconUrl: selected?.iconUrl,
+                    })
+                  }}
+                >
+                  {state.giftCatalog.map((g) => (
+                    <option key={g.id} value={g.name}>
+                      {g.name} ({g.points} pts)
+                    </option>
+                  ))}
+                </select>
+              </div>
               <button
                 type="button"
                 className="icon-btn"

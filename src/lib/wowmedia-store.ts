@@ -1,10 +1,62 @@
 import 'server-only'
 
 import { getPayloadClient } from '@/lib/payload'
-import { createInitialLiveState } from '@/lib/wowmedia-defaults'
-import type { WowmediaLiveState } from '@/types/wowmedia'
+import { createInitialLiveState, createInitialRooms } from '@/lib/wowmedia-defaults'
+import type { GiftEvent, Participant, RoomInfo, WowmediaLiveState } from '@/types/wowmedia'
 
 const LIVE_STATE_KEY = 'wowmedia:live-state'
+
+const globalLockRef = globalThis as typeof globalThis & {
+  __wowmediaStateWriteQueue?: Promise<void>
+}
+
+/**
+ * Serializa todas las escrituras a payload_kv para evitar carreras entre el panel y TikTok Live.
+ */
+async function withStateWriteLock<T>(task: () => Promise<T>): Promise<T> {
+  const prev = globalLockRef.__wowmediaStateWriteQueue ?? Promise.resolve()
+  let release!: () => void
+  const next = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  globalLockRef.__wowmediaStateWriteQueue = prev.then(() => next, () => next)
+
+  await prev
+  try {
+    return await task()
+  } finally {
+    release()
+  }
+}
+
+/**
+ * Mantiene sincronizado el listado de participantes de la sala activa dentro de `rooms`.
+ */
+export function syncActiveRoomParticipants(
+  roomsList: RoomInfo[] | undefined,
+  roomHandle: string,
+  currentParticipants: Participant[],
+): RoomInfo[] {
+  const base =
+    roomsList && roomsList.length > 0 ? roomsList : createInitialRooms(currentParticipants)
+  const id = roomHandle.trim().toLowerCase()
+  const exists = base.some((r) => r.id.toLowerCase() === id)
+  if (exists) {
+    return base.map((r) =>
+      r.id.toLowerCase() === id ? { ...r, participants: currentParticipants } : r,
+    )
+  }
+  return [
+    ...base,
+    {
+      id,
+      handle: roomHandle,
+      name: roomHandle.replace(/^@+/, ''),
+      tiktokUrl: `https://www.tiktok.com/${roomHandle}`,
+      participants: currentParticipants,
+    },
+  ]
+}
 
 /**
  * Fusiona un estado guardado con los valores predeterminados para garantizar compatibilidad ante nuevos campos.
@@ -13,9 +65,25 @@ function normalizeLiveState(raw: Partial<WowmediaLiveState> | null): WowmediaLiv
   const defaults = createInitialLiveState()
   if (!raw || typeof raw !== 'object') return defaults
 
+  const participants = Array.isArray(raw.participants)
+    ? raw.participants
+    : defaults.participants
+
+  const defaultRooms = createInitialRooms(participants)
+  let rooms: RoomInfo[]
+  if (Array.isArray(raw.rooms) && raw.rooms.length > 0) {
+    // Asegurar que las nuevas salas predeterminadas (sweetdance, Xman, Wowman, GirlDance) aparezcan si no existen
+    const existingIds = new Set(raw.rooms.map((r) => r.id.toLowerCase()))
+    const missingDefaults = defaultRooms.filter((r) => !existingIds.has(r.id.toLowerCase()))
+    rooms = [...raw.rooms, ...missingDefaults]
+  } else {
+    rooms = defaultRooms
+  }
+
   return {
     ...defaults,
     ...raw,
+    rooms,
     timers: { ...defaults.timers, ...(raw.timers ?? {}) },
     mechanics: { ...defaults.mechanics, ...(raw.mechanics ?? {}) },
     configs: { ...defaults.configs, ...(raw.configs ?? {}) },
@@ -23,10 +91,102 @@ function normalizeLiveState(raw: Partial<WowmediaLiveState> | null): WowmediaLiv
     vs: { ...defaults.vs, ...(raw.vs ?? {}) },
     goals: { ...defaults.goals, ...(raw.goals ?? {}) },
     potato: { ...defaults.potato, ...(raw.potato ?? {}) },
-    participants: Array.isArray(raw.participants) && raw.participants.length > 0 ? raw.participants : defaults.participants,
-    giftCatalog: Array.isArray(raw.giftCatalog) && raw.giftCatalog.length > 0 ? raw.giftCatalog : defaults.giftCatalog,
+    participants,
+    giftCatalog:
+      Array.isArray(raw.giftCatalog) && raw.giftCatalog.length > 0
+        ? raw.giftCatalog
+        : defaults.giftCatalog,
     giftEvents: Array.isArray(raw.giftEvents) ? raw.giftEvents : defaults.giftEvents,
     sessions: Array.isArray(raw.sessions) ? raw.sessions : defaults.sessions,
+  }
+}
+
+/**
+ * Combina regalos recibidos en el servidor (TikTok Live) cuando un PUT del navegador
+ * llega con una versión anterior para evitar borrar eventos recientes.
+ */
+function mergeNewerServerTikTokEvents(
+  clientState: WowmediaLiveState,
+  serverState: WowmediaLiveState,
+): WowmediaLiveState {
+  if ((serverState.version ?? 0) <= (clientState.version ?? 0)) {
+    return clientState
+  }
+
+  if (serverState.room.trim().toLowerCase() !== clientState.room.trim().toLowerCase()) {
+    return clientState
+  }
+
+  // Si el operador inició una nueva ronda desde el panel, respetar el reinicio sin reinyectar puntos previos
+  const clientRound = clientState.timers[clientState.activeEvent]?.round
+  const serverRound = serverState.timers[serverState.activeEvent]?.round
+  if (typeof clientRound === 'number' && typeof serverRound === 'number' && clientRound !== serverRound) {
+    return clientState
+  }
+
+  const clientExtIds = new Set(
+    clientState.giftEvents.map((e) => e.externalId).filter((x): x is string => Boolean(x)),
+  )
+  const usedIds = new Set(clientState.giftEvents.map((e) => e.id))
+  let nextUniqueId = Math.max(0, ...clientState.giftEvents.map((e) => e.id))
+  const maxClientId = nextUniqueId
+
+  const missedServerEvents: GiftEvent[] = []
+  for (const ev of serverState.giftEvents) {
+    if (ev.room && ev.room.trim().toLowerCase() !== clientState.room.trim().toLowerCase()) {
+      continue
+    }
+    const alreadyPresent = ev.externalId
+      ? clientExtIds.has(ev.externalId)
+      : usedIds.has(ev.id) && ev.id <= maxClientId
+    if (alreadyPresent) continue
+
+    const isServerTikTok = ev.source === 'tiktok' || Boolean(ev.externalId) || ev.id > maxClientId
+    if (!isServerTikTok) continue
+
+    const safeId = usedIds.has(ev.id) ? ++nextUniqueId : ev.id
+    usedIds.add(safeId)
+    missedServerEvents.push({ ...ev, id: safeId })
+  }
+
+  if (missedServerEvents.length === 0) {
+    return {
+      ...clientState,
+      totalEventsCount: Math.max(clientState.totalEventsCount, serverState.totalEventsCount),
+    }
+  }
+
+  const bonusByParticipant = new Map<number, { points: number; gift: string }>()
+  for (const ev of missedServerEvents) {
+    if (ev.participantId > 0) {
+      const prev = bonusByParticipant.get(ev.participantId) ?? { points: 0, gift: ev.gift }
+      bonusByParticipant.set(ev.participantId, {
+        points: prev.points + ev.points,
+        gift: prev.gift,
+      })
+    }
+  }
+
+  const mergedParticipants = clientState.participants.map((p) => {
+    const serverCopy = serverState.participants.find((sp) => sp.id === p.id)
+    const bonus = bonusByParticipant.get(p.id)
+    return {
+      ...p,
+      avatarUrl: p.avatarUrl || serverCopy?.avatarUrl,
+      score: bonus ? p.score + bonus.points : p.score,
+      gift: bonus ? bonus.gift : p.gift,
+    }
+  })
+
+  return {
+    ...clientState,
+    participants: mergedParticipants,
+    rooms: syncActiveRoomParticipants(clientState.rooms, clientState.room, mergedParticipants),
+    giftEvents: [...missedServerEvents, ...clientState.giftEvents].slice(0, 200),
+    totalEventsCount: Math.max(
+      clientState.totalEventsCount + missedServerEvents.length,
+      serverState.totalEventsCount,
+    ),
   }
 }
 
@@ -58,15 +218,57 @@ export async function getLiveState(): Promise<WowmediaLiveState> {
 }
 
 /**
- * Persiste el estado operativo en vivo en SQLite (tabla payload_kv).
+ * Aplica una actualización atómica sobre el estado más reciente guardado en SQLite.
+ */
+export async function updateLiveState(
+  updater: (current: WowmediaLiveState) => WowmediaLiveState | null,
+): Promise<WowmediaLiveState> {
+  return withStateWriteLock(async () => {
+    const payload = await getPayloadClient()
+    const stored = await payload.kv.get<Partial<WowmediaLiveState>>(LIVE_STATE_KEY)
+    const current = normalizeLiveState(stored)
+    const updated = updater(current)
+    if (!updated) return current
+
+    const syncedRooms = syncActiveRoomParticipants(
+      updated.rooms,
+      updated.room,
+      updated.participants,
+    )
+    const normalized = normalizeLiveState({
+      ...updated,
+      rooms: syncedRooms,
+      version: (current.version ?? 0) + 1,
+      updatedAt: new Date().toISOString(),
+    })
+    await payload.kv.set(LIVE_STATE_KEY, normalized)
+    return normalized
+  })
+}
+
+/**
+ * Persiste el estado operativo enviado desde el panel en SQLite (tabla payload_kv),
+ * preservando eventos nuevos recibidos en el servidor y avanzando la versión monotónicamente.
  */
 export async function saveLiveState(nextState: WowmediaLiveState): Promise<WowmediaLiveState> {
-  const payload = await getPayloadClient()
-  const normalized = normalizeLiveState({
-    ...nextState,
-    version: (nextState.version ?? 0) + 1,
-    updatedAt: new Date().toISOString(),
+  return withStateWriteLock(async () => {
+    const payload = await getPayloadClient()
+    const storedRaw = await payload.kv.get<Partial<WowmediaLiveState>>(LIVE_STATE_KEY)
+    const current = storedRaw ? normalizeLiveState(storedRaw) : null
+
+    const normalizedClient = normalizeLiveState(nextState)
+    const merged = current
+      ? mergeNewerServerTikTokEvents(normalizedClient, current)
+      : normalizedClient
+
+    const nextVersion = Math.max(current?.version ?? 0, nextState.version ?? 0) + 1
+    const finalState = normalizeLiveState({
+      ...merged,
+      rooms: syncActiveRoomParticipants(merged.rooms, merged.room, merged.participants),
+      version: nextVersion,
+      updatedAt: new Date().toISOString(),
+    })
+    await payload.kv.set(LIVE_STATE_KEY, finalState)
+    return finalState
   })
-  await payload.kv.set(LIVE_STATE_KEY, normalized)
-  return normalized
 }

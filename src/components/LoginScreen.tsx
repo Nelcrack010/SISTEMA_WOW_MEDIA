@@ -11,7 +11,11 @@ const demoAccounts = [
 
 function LoginButton() {
   const { pending } = useFormStatus()
-  return <button type="submit" disabled={pending}>{pending ? 'Ingresando…' : 'Ingresar al panel'}</button>
+  return (
+    <button type="submit" className="login-submit" disabled={pending}>
+      {pending ? 'Ingresando…' : 'Ingresar al panel'}
+    </button>
+  )
 }
 
 export default function LoginScreen({ error }: { error?: string }) {
@@ -19,18 +23,42 @@ export default function LoginScreen({ error }: { error?: string }) {
 
   return (
     <main className="login-page">
+      <div className="login-bg-glow" aria-hidden="true" />
       <section className="login-card">
-        <div className="login-brand"><span>W</span><strong>WOWMEDIA</strong><small>LIVE</small></div>
+        <div className="login-brand">
+          <span>W</span>
+          <strong>WOWMEDIA</strong>
+          <small>LIVE</small>
+        </div>
         <div className="login-heading">
-          <span>Panel de operaciones</span>
-          <h1>Inicia sesión</h1>
-          <p>Accede con el usuario asignado a tu cuenta.</p>
+          <span>Panel de operaciones en vivo</span>
+          <h1>Bienvenido de vuelta</h1>
+          <p>Inicia sesión para controlar dinámicas, regalos y widgets OBS en tiempo real.</p>
         </div>
         <form action={loginFormAction}>
-          <label>Usuario<input name="username" autoComplete="username" value={credentials.username} onChange={(event) => setCredentials({ ...credentials, username: event.target.value })} /></label>
-          <label>Contraseña<input name="password" type="password" autoComplete="current-password" value={credentials.password} onChange={(event) => setCredentials({ ...credentials, password: event.target.value })} /></label>
+          <label>
+            Usuario
+            <input
+              name="username"
+              autoComplete="username"
+              placeholder="Ej. admin"
+              value={credentials.username}
+              onChange={(event) => setCredentials({ ...credentials, username: event.target.value })}
+            />
+          </label>
+          <label>
+            Contraseña
+            <input
+              name="password"
+              type="password"
+              autoComplete="current-password"
+              placeholder="••••••••"
+              value={credentials.password}
+              onChange={(event) => setCredentials({ ...credentials, password: event.target.value })}
+            />
+          </label>
           {error && (
-            <p className="login-error">
+            <p className="login-error" role="alert">
               {error === 'campos'
                 ? 'Ingresa el usuario y la contraseña.'
                 : error === 'servidor'
@@ -41,8 +69,21 @@ export default function LoginScreen({ error }: { error?: string }) {
           <LoginButton />
         </form>
         <div className="demo-accounts">
-          <div><strong>Credenciales de prueba</strong><span>Selecciona un rol para completar los campos.</span></div>
-          {demoAccounts.map((account) => <button key={account.label} type="button" className={credentials.label === account.label ? 'active' : ''} onClick={() => setCredentials(account)}><strong>{account.label}</strong><span>{account.username} · {account.email}</span></button>)}
+          <div>
+            <strong>Acceso rápido de prueba</strong>
+            <span>Haz clic en un perfil para rellenar tus credenciales.</span>
+          </div>
+          {demoAccounts.map((account) => (
+            <button
+              key={account.label}
+              type="button"
+              className={credentials.label === account.label ? 'active' : ''}
+              onClick={() => setCredentials(account)}
+            >
+              <strong>{account.label}</strong>
+              <span>{account.username} · {account.email}</span>
+            </button>
+          ))}
         </div>
       </section>
     </main>

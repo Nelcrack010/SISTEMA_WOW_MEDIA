@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ObsWidgetRenderer } from '@/components/dashboard/ObsWidgetRenderer'
 import type { EventName, WowmediaLiveState } from '@/types/wowmedia'
 
@@ -15,6 +15,7 @@ export function ObsLiveWidget({
   initialState: WowmediaLiveState
 }) {
   const [state, setState] = useState<WowmediaLiveState>(initialState)
+  const lastVersionRef = useRef(initialState.version ?? 0)
 
   useEffect(() => {
     document.documentElement.classList.add('obs-transparent-mode')
@@ -30,28 +31,72 @@ export function ObsLiveWidget({
     if (typeof BroadcastChannel !== 'undefined') {
       channel = new BroadcastChannel('wowmedia-live')
       channel.onmessage = (ev) => {
-        if (ev.data?.state) {
-          setState(ev.data.state as WowmediaLiveState)
+        const next = ev.data?.state as WowmediaLiveState | undefined
+        if (!next) return
+        if (typeof next.version === 'number') {
+          lastVersionRef.current = Math.max(lastVersionRef.current, next.version)
         }
+        setState(next)
       }
     }
 
-    const interval = window.setInterval(async () => {
+    const pollInterval = window.setInterval(async () => {
       try {
         const res = await fetch('/api/wowmedia/state', { cache: 'no-store' })
         if (!res.ok) return
         const data = (await res.json()) as { state?: WowmediaLiveState }
-        if (data.state) setState(data.state)
+        if (!data.state) return
+        const incomingVer = data.state.version ?? 0
+        if (incomingVer > lastVersionRef.current || lastVersionRef.current === 0) {
+          lastVersionRef.current = incomingVer
+          setState(data.state)
+        }
       } catch {
         // Ignorar errores momentáneos de red en OBS
       }
     }, 1200)
 
+    // Avanza localmente el reloj y multiplicador cada segundo entre sincronizaciones con SQLite
+    const tickInterval = window.setInterval(() => {
+      setState((prev) => {
+        const t = prev.timers[event]
+        const m = prev.mechanics[event]
+        const tickT = t.status === 'running' && t.remainingSeconds > 0
+        const tickM = m.multiplierActive && m.multiplierSecondsLeft > 0
+        if (!tickT && !tickM) return prev
+
+        return {
+          ...prev,
+          timers: tickT
+            ? {
+                ...prev.timers,
+                [event]: {
+                  ...t,
+                  remainingSeconds: Math.max(0, t.remainingSeconds - 1),
+                  status: t.remainingSeconds - 1 <= 0 ? 'finished' : 'running',
+                },
+              }
+            : prev.timers,
+          mechanics: tickM
+            ? {
+                ...prev.mechanics,
+                [event]: {
+                  ...m,
+                  multiplierSecondsLeft: Math.max(0, m.multiplierSecondsLeft - 1),
+                  multiplierActive: m.multiplierSecondsLeft - 1 > 0,
+                },
+              }
+            : prev.mechanics,
+        }
+      })
+    }, 1000)
+
     return () => {
       channel?.close()
-      window.clearInterval(interval)
+      window.clearInterval(pollInterval)
+      window.clearInterval(tickInterval)
     }
-  }, [])
+  }, [event])
 
   return (
     <main className="obs-fullscreen-stage">

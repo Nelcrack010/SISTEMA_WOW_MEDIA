@@ -1,25 +1,30 @@
 /**
- * Módulo servidor-only para comunicarse con el worker TikTok que corre en el proceso
- * principal de Electron (o en un proceso hijo en modo web).
+ * Módulo servidor-only para conectar con cuentas reales de TikTok Live.
  *
- * En modo Electron: Electron escucha los eventos del worker y los reenvía al servidor
- * Next.js mediante HTTP al endpoint interno /api/wowmedia/tiktok-push.
- *
- * Este módulo expone:
- *   - getTikTokConnectorStatus()   → estado actual de la conexión
- *   - sendTikTokConnectorCommand() → envía un comando al worker (vía global inyectado por Electron)
- *   - applyTikTokEvent()           → procesa un evento recibido del worker y actualiza el estado en vivo
+ * Funciona en dos modos de forma transparente:
+ *   1. Electron (Windows/Linux): envía comandos al servidor de control IPC de Electron
+ *      si WOWMEDIA_ELECTRON_CTRL_PORT está activo (o existe ctrl-port.txt).
+ *   2. Web / Desarrollo (next dev / next start): administra directamente la conexión
+ *      real mediante `tiktok-live-connector` en el mismo proceso Node.js.
  */
 
 import 'server-only'
+import fs from 'fs'
 import http from 'http'
-import { getLiveState, saveLiveState } from '@/lib/wowmedia-store'
+import os from 'os'
+import path from 'path'
+import { syncActiveRoomParticipants, updateLiveState } from '@/lib/wowmedia-store'
 import type { WowmediaLiveState, GiftCatalogItem } from '@/types/wowmedia'
+
+let giftExternalSeq = 0
 
 export type TikTokConnectorStatus = {
   status: 'disconnected' | 'connecting' | 'connected' | 'error'
   username: string
   roomId?: string
+  roomDisplayName?: string
+  roomAvatarUrl?: string
+  viewerCount?: number
   error?: string
   connectedAt?: string
   giftsReceived: number
@@ -32,55 +37,296 @@ export type TikTokWorkerCommand =
   | { type: 'disconnect' }
 
 export type TikTokWorkerEvent =
-  | { type: 'status'; status: TikTokConnectorStatus['status']; username: string; roomId?: string; error?: string }
-  | { type: 'gift'; username: string; displayName: string; giftName: string; giftId: number; repeatCount: number; points: number }
-  | { type: 'member'; username: string; displayName: string }
-  | { type: 'like'; username: string; displayName: string; likeCount: number }
+  | {
+      type: 'status'
+      status: TikTokConnectorStatus['status']
+      username: string
+      roomId?: string
+      roomDisplayName?: string
+      roomAvatarUrl?: string
+      viewerCount?: number
+      error?: string
+    }
+  | {
+      type: 'roomInfo'
+      viewerCount?: number
+      roomDisplayName?: string
+      roomAvatarUrl?: string
+    }
+  | {
+      type: 'gift'
+      username: string
+      displayName: string
+      avatarUrl?: string
+      giftName: string
+      giftId: number
+      repeatCount: number
+      points: number
+    }
+  | { type: 'member'; username: string; displayName: string; avatarUrl?: string }
+  | { type: 'like'; username: string; displayName: string; avatarUrl?: string; likeCount: number }
 
-// Estado en memoria del módulo (singleton en el proceso Next.js)
-let _status: TikTokConnectorStatus = {
-  status: 'disconnected',
-  username: '',
-  giftsReceived: 0,
-  membersJoined: 0,
-  likesReceived: 0,
+type DirectConnectionHandle = {
+  disconnect: () => Promise<void> | void
+}
+
+type GlobalTikTokStore = {
+  status: TikTokConnectorStatus
+  directConnection: DirectConnectionHandle | null
+  currentUsername: string
+}
+
+const globalRef = globalThis as typeof globalThis & {
+  __wowmediaTikTokStore?: GlobalTikTokStore
+}
+
+function getStore(): GlobalTikTokStore {
+  if (!globalRef.__wowmediaTikTokStore) {
+    globalRef.__wowmediaTikTokStore = {
+      status: {
+        status: 'disconnected',
+        username: '',
+        giftsReceived: 0,
+        membersJoined: 0,
+        likesReceived: 0,
+      },
+      directConnection: null,
+      currentUsername: '',
+    }
+  }
+  return globalRef.__wowmediaTikTokStore
 }
 
 export function getTikTokConnectorStatus(): TikTokConnectorStatus {
-  return { ..._status }
+  return { ...getStore().status }
+}
+
+function resolveElectronCtrlPort(): string | null {
+  if (process.env.WOWMEDIA_ELECTRON_CTRL_PORT) {
+    return process.env.WOWMEDIA_ELECTRON_CTRL_PORT
+  }
+
+  // Fallback multiplataforma (Windows, Linux y macOS) para encontrar ctrl-port.txt
+  const appName = 'WOWMEDIA LIVE'
+  const candidates: string[] = []
+  if (process.platform === 'win32') {
+    const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming')
+    candidates.push(path.join(appData, appName, 'ctrl-port.txt'))
+  } else if (process.platform === 'darwin') {
+    candidates.push(path.join(os.homedir(), 'Library', 'Application Support', appName, 'ctrl-port.txt'))
+  } else {
+    const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config')
+    candidates.push(path.join(xdgConfig, appName, 'ctrl-port.txt'))
+  }
+
+  for (const filePath of candidates) {
+    try {
+      if (fs.existsSync(filePath)) {
+        const val = fs.readFileSync(filePath, 'utf8').trim()
+        if (val && /^\d+$/.test(val)) return val
+      }
+    } catch {
+      // Continuar con el siguiente candidato
+    }
+  }
+
+  return null
+}
+
+function extractUserAvatar(user: Record<string, unknown> | undefined): string | undefined {
+  if (!user) return undefined
+  const candidates = [
+    user.profilePictureUrl,
+    (user.profilePicture as Record<string, unknown> | undefined)?.urls,
+    (user.avatarThumb as Record<string, unknown> | undefined)?.urlList,
+    (user.avatar_thumb as Record<string, unknown> | undefined)?.url_list,
+    user.avatarMedium,
+    user.avatarThumb,
+  ]
+  for (const item of candidates) {
+    if (typeof item === 'string' && item.startsWith('http')) return item
+    if (Array.isArray(item)) {
+      const first = item.find((u) => typeof u === 'string' && u.startsWith('http'))
+      if (typeof first === 'string') return first
+    }
+  }
+  return undefined
+}
+
+async function connectDirectTikTok(rawUsername: string): Promise<void> {
+  const store = getStore()
+  const username = rawUsername.replace(/^@+/, '').trim()
+  if (!username) return
+
+  if (store.directConnection) {
+    try {
+      await store.directConnection.disconnect()
+    } catch {
+      // Ignorar errores al cerrar sesión previa
+    }
+    store.directConnection = null
+  }
+
+  store.currentUsername = username
+  await applyTikTokEvent({ type: 'status', status: 'connecting', username })
+
+  try {
+    const { TikTokLiveConnection, WebcastEvent, ControlEvent } = await import(
+      'tiktok-live-connector'
+    )
+
+    const connection = new TikTokLiveConnection(username, {
+      processInitialData: false,
+      enableExtendedGiftInfo: true,
+    })
+
+    store.directConnection = connection as unknown as DirectConnectionHandle
+
+    connection.on(ControlEvent.ERROR, (payload: { info?: string; exception?: unknown }) => {
+      void applyTikTokEvent({
+        type: 'status',
+        status: 'error',
+        username,
+        error: payload?.info ?? String(payload?.exception ?? 'Error de conexión con TikTok Live'),
+      })
+    })
+
+    connection.on(WebcastEvent.GIFT, (rawEvent) => {
+      const event = rawEvent as unknown as Record<string, unknown>
+      const user = event.user as Record<string, unknown> | undefined
+      const donorUser = String(user?.uniqueId ?? user?.displayId ?? 'desconocido')
+      const displayName = String(user?.nickname ?? donorUser)
+      const isFinal = event.repeatEnd === true || event.giftType !== 1
+      if (!isFinal) return
+
+      const extInfo = event.extendedGiftInfo as Record<string, unknown> | undefined
+      const repeatCount = Number(event.repeatCount ?? 1) || 1
+      const giftId = Number(event.giftId ?? 0) || 0
+      const giftName = String(extInfo?.name ?? event.giftName ?? `Gift#${giftId}`)
+      const pointsPerUnit = Number(extInfo?.diamondCount ?? event.diamondCount ?? 0) || 0
+
+      void applyTikTokEvent({
+        type: 'gift',
+        username: donorUser,
+        displayName,
+        avatarUrl: extractUserAvatar(user),
+        giftName,
+        giftId,
+        repeatCount,
+        points: pointsPerUnit * repeatCount,
+      })
+    })
+
+    connection.on(WebcastEvent.MEMBER, (rawEvent) => {
+      const event = rawEvent as unknown as Record<string, unknown>
+      const user = event.user as Record<string, unknown> | undefined
+      void applyTikTokEvent({
+        type: 'member',
+        username: String(user?.uniqueId ?? user?.displayId ?? 'desconocido'),
+        displayName: String(user?.nickname ?? user?.displayId ?? 'Espectador'),
+        avatarUrl: extractUserAvatar(user),
+      })
+    })
+
+    connection.on(WebcastEvent.LIKE, (rawEvent) => {
+      const event = rawEvent as unknown as Record<string, unknown>
+      const user = event.user as Record<string, unknown> | undefined
+      void applyTikTokEvent({
+        type: 'like',
+        username: String(user?.uniqueId ?? user?.displayId ?? 'desconocido'),
+        displayName: String(user?.nickname ?? user?.displayId ?? 'Espectador'),
+        avatarUrl: extractUserAvatar(user),
+        likeCount: Number(event.likeCount ?? 1) || 1,
+      })
+    })
+
+    connection.on(WebcastEvent.ROOM_USER, (rawEvent) => {
+      const event = rawEvent as unknown as Record<string, unknown>
+      const count = Number(event.viewerCount ?? 0)
+      if (Number.isFinite(count) && count >= 0) {
+        void applyTikTokEvent({ type: 'roomInfo', viewerCount: count })
+      }
+    })
+
+    connection.on(WebcastEvent.STREAM_END, () => {
+      void applyTikTokEvent({
+        type: 'status',
+        status: 'disconnected',
+        username,
+        error: 'La transmisión en vivo de TikTok finalizó.',
+      })
+      store.directConnection = null
+    })
+
+    const state = (await connection.connect()) as { roomId?: string }
+    let roomDisplayName: string | undefined
+    let roomAvatarUrl: string | undefined
+    let viewerCount: number | undefined
+
+    try {
+      const info = (await connection.fetchRoomInfo()) as Record<string, unknown> | null
+      const dataNode = (info?.data as Record<string, unknown> | undefined) ?? info
+      const owner = dataNode?.owner as Record<string, unknown> | undefined
+      if (typeof owner?.nickname === 'string') roomDisplayName = owner.nickname
+      roomAvatarUrl = extractUserAvatar(owner)
+      if (typeof dataNode?.user_count === 'number') viewerCount = dataNode.user_count
+    } catch {
+      // Datos adicionales opcionales
+    }
+
+    await applyTikTokEvent({
+      type: 'status',
+      status: 'connected',
+      username,
+      roomId: state?.roomId ? String(state.roomId) : undefined,
+      roomDisplayName,
+      roomAvatarUrl,
+      viewerCount,
+    })
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : String(err)
+    const friendlyMsg = /offline|not live|room_id|isn't online/i.test(rawMsg)
+      ? `@${username} no está transmitiendo en vivo en este momento.`
+      : rawMsg
+    await applyTikTokEvent({
+      type: 'status',
+      status: 'error',
+      username,
+      error: friendlyMsg,
+    })
+    store.directConnection = null
+  }
+}
+
+async function disconnectDirectTikTok(): Promise<void> {
+  const store = getStore()
+  if (store.directConnection) {
+    try {
+      await store.directConnection.disconnect()
+    } catch {
+      // Ignorar errores al desconectar
+    }
+    store.directConnection = null
+  }
+  await applyTikTokEvent({
+    type: 'status',
+    status: 'disconnected',
+    username: store.currentUsername,
+  })
 }
 
 /**
- * Envía un comando al worker TikTok mediante el endpoint de control interno de Electron.
- * La variable de entorno WOWMEDIA_ELECTRON_CTRL_PORT indica el puerto del servidor de control
- * que corre en el proceso principal de Electron. Si no está definida (modo web puro),
- * la operación no tiene efecto.
+ * Envía un comando al worker TikTok (Electron IPC si existe, o conexión directa Node.js).
  */
 export function sendTikTokConnectorCommand(cmd: TikTokWorkerCommand): void {
-  let ctrlPort = process.env.WOWMEDIA_ELECTRON_CTRL_PORT
+  const ctrlPort = resolveElectronCtrlPort()
   const internalToken = process.env.WOWMEDIA_INTERNAL_TOKEN
 
-  // En modo dev el puerto se escribe en userData después de que Electron arranca
   if (!ctrlPort) {
-    try {
-      // Node.js nativo — disponible en el runtime de Next.js standalone
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const fs = require('fs') as typeof import('fs')
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const path = require('path') as typeof import('path')
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const os = require('os') as typeof import('os')
-      const appName = 'WOWMEDIA LIVE'
-      const ctrlFile = path.join(os.homedir(), 'AppData', 'Roaming', appName, 'ctrl-port.txt')
-      if (fs.existsSync(ctrlFile)) {
-        ctrlPort = fs.readFileSync(ctrlFile, 'utf8').trim()
-      }
-    } catch { /* ignorar — solo aplica en modo dev */ }
-  }
-
-  if (!ctrlPort) {
-    if (cmd.type === 'disconnect') {
-      _status = { ..._status, status: 'disconnected', username: '', roomId: undefined, error: undefined }
+    if (cmd.type === 'connect') {
+      void connectDirectTikTok(cmd.username)
+    } else if (cmd.type === 'disconnect') {
+      void disconnectDirectTikTok()
     }
     return
   }
@@ -97,75 +343,129 @@ export function sendTikTokConnectorCommand(cmd: TikTokWorkerCommand): void {
       'x-internal-token': internalToken ?? '',
     },
   })
-  req.on('error', (err) => {
-    console.warn('[TikTok connector] Error enviando comando al servidor de control:', err.message)
+  req.on('error', () => {
+    // Si el servidor de control de Electron no responde, usar conexión directa
+    if (cmd.type === 'connect') {
+      void connectDirectTikTok(cmd.username)
+    } else if (cmd.type === 'disconnect') {
+      void disconnectDirectTikTok()
+    }
   })
   req.write(body)
   req.end()
 }
 
 /**
- * Procesa un evento recibido del worker TikTok y actualiza el estado en vivo.
- * Llamado desde el endpoint /api/wowmedia/tiktok-push (HTTP interno de Electron).
+ * Procesa un evento recibido del worker o de la conexión directa y actualiza el estado en vivo.
  */
 export async function applyTikTokEvent(event: TikTokWorkerEvent): Promise<void> {
+  const store = getStore()
+
   if (event.type === 'status') {
-    _status = {
-      ..._status,
+    store.status = {
+      ...store.status,
       status: event.status,
       username: event.username,
-      roomId: event.roomId,
+      roomId: event.roomId ?? (event.status === 'disconnected' ? undefined : store.status.roomId),
+      roomDisplayName:
+        event.roomDisplayName ??
+        (event.status === 'disconnected' ? undefined : store.status.roomDisplayName),
+      roomAvatarUrl:
+        event.roomAvatarUrl ??
+        (event.status === 'disconnected' ? undefined : store.status.roomAvatarUrl),
+      viewerCount:
+        event.viewerCount ??
+        (event.status === 'disconnected' ? undefined : store.status.viewerCount),
       error: event.error,
-      connectedAt: event.status === 'connected' ? new Date().toISOString() : _status.connectedAt,
-      giftsReceived: event.status === 'connected' ? 0 : _status.giftsReceived,
-      membersJoined: event.status === 'connected' ? 0 : _status.membersJoined,
-      likesReceived: event.status === 'connected' ? 0 : _status.likesReceived,
+      connectedAt: event.status === 'connected' ? new Date().toISOString() : store.status.connectedAt,
+      giftsReceived: event.status === 'connected' ? 0 : store.status.giftsReceived,
+      membersJoined: event.status === 'connected' ? 0 : store.status.membersJoined,
+      likesReceived: event.status === 'connected' ? 0 : store.status.likesReceived,
     }
-    // Cuando se conecta, reflejar la sala en el estado en vivo
+
     if (event.status === 'connected' && event.username) {
       try {
-        const current = await getLiveState()
-        await saveLiveState({
-          ...current,
-          room: `@${event.username}`,
-          connected: true,
+        const targetHandle = `@${event.username.replace(/^@+/, '')}`
+        await updateLiveState((current) => {
+          const syncedRooms = syncActiveRoomParticipants(
+            current.rooms,
+            current.room,
+            current.participants,
+          )
+          if (current.room.trim().toLowerCase() === targetHandle.toLowerCase()) {
+            return { ...current, rooms: syncedRooms, connected: true }
+          }
+          const existingRoom = syncedRooms.find(
+            (r) => r.id.toLowerCase() === targetHandle.toLowerCase(),
+          )
+          const nextParticipants = existingRoom ? existingRoom.participants : []
+          const nextRooms = existingRoom
+            ? syncedRooms
+            : [
+                ...syncedRooms,
+                {
+                  id: targetHandle.toLowerCase(),
+                  handle: targetHandle,
+                  name: event.roomDisplayName || targetHandle.replace(/^@+/, ''),
+                  avatarUrl: event.roomAvatarUrl,
+                  tiktokLinked: true,
+                  tiktokUrl: `https://www.tiktok.com/${targetHandle}`,
+                  isLive: true,
+                  participants: nextParticipants,
+                },
+              ]
+          return {
+            ...current,
+            room: existingRoom?.handle ?? targetHandle,
+            rooms: nextRooms,
+            participants: nextParticipants,
+            connected: true,
+          }
         })
-      } catch { /* no bloquear */ }
+      } catch {
+        // No bloquear
+      }
     }
     if (event.status === 'disconnected' || event.status === 'error') {
       try {
-        const current = await getLiveState()
-        await saveLiveState({ ...current, connected: false })
-      } catch { /* no bloquear */ }
+        await updateLiveState((current) => ({ ...current, connected: false }))
+      } catch {
+        // No bloquear
+      }
+    }
+    return
+  }
+
+  if (event.type === 'roomInfo') {
+    store.status = {
+      ...store.status,
+      viewerCount: event.viewerCount ?? store.status.viewerCount,
+      roomDisplayName: event.roomDisplayName ?? store.status.roomDisplayName,
+      roomAvatarUrl: event.roomAvatarUrl ?? store.status.roomAvatarUrl,
     }
     return
   }
 
   if (event.type === 'gift') {
-    _status = { ..._status, giftsReceived: _status.giftsReceived + 1 }
+    store.status = { ...store.status, giftsReceived: store.status.giftsReceived + 1 }
     await applyGiftToState(event)
     return
   }
 
   if (event.type === 'member') {
-    _status = { ..._status, membersJoined: _status.membersJoined + 1 }
+    store.status = { ...store.status, membersJoined: store.status.membersJoined + 1 }
     return
   }
 
   if (event.type === 'like') {
-    _status = { ..._status, likesReceived: _status.likesReceived + (event.likeCount ?? 1) }
+    store.status = {
+      ...store.status,
+      likesReceived: store.status.likesReceived + (event.likeCount ?? 1),
+    }
     await applyLikeToState(event)
   }
 }
 
-// ---------------------------------------------------------------------------
-// Lógica interna de aplicación de eventos al estado en vivo
-// ---------------------------------------------------------------------------
-
-/**
- * Busca el regalo en el catálogo por nombre (sin distinción de mayúsculas) o por
- * similitud aproximada. Si no existe, devuelve null para usar los points del evento.
- */
 function matchGiftInCatalog(
   giftName: string,
   catalog: GiftCatalogItem[],
@@ -173,100 +473,119 @@ function matchGiftInCatalog(
   const name = giftName.toLowerCase().trim()
   return (
     catalog.find((g) => g.name.toLowerCase() === name) ??
-    catalog.find((g) => name.includes(g.name.toLowerCase()) || g.name.toLowerCase().includes(name)) ??
+    catalog.find(
+      (g) => name.includes(g.name.toLowerCase()) || g.name.toLowerCase().includes(name),
+    ) ??
     null
   )
 }
 
-async function applyGiftToState(event: Extract<TikTokWorkerEvent, { type: 'gift' }>): Promise<void> {
+async function applyGiftToState(
+  event: Extract<TikTokWorkerEvent, { type: 'gift' }>,
+): Promise<void> {
   try {
-    const state = await getLiveState()
-    const catalogItem = matchGiftInCatalog(event.giftName, state.giftCatalog)
-    const pointsPerUnit = catalogItem?.points ?? Math.max(1, event.points)
-    const totalPoints = event.repeatCount > 1 ? pointsPerUnit * event.repeatCount : pointsPerUnit
+    await updateLiveState((state) => {
+      const catalogItem = matchGiftInCatalog(event.giftName, state.giftCatalog)
+      const pointsPerUnit = catalogItem?.points ?? Math.max(1, event.points)
+      const totalPoints = event.repeatCount > 1 ? pointsPerUnit * event.repeatCount : pointsPerUnit
 
-    const donorHandle = `@${event.username}`
+      const donorHandle = `@${event.username}`
+      const participant =
+        state.participants.find(
+          (p) => p.active && p.user.toLowerCase() === donorHandle.toLowerCase(),
+        ) ?? null
 
-    // Buscar si el donador ya es un participante activo
-    const participant =
-      state.participants.find(
-        (p) => p.active && p.user.toLowerCase() === donorHandle.toLowerCase(),
-      ) ?? null
+      const activeMech = state.mechanics[state.activeEvent]
+      const multiplier = activeMech.multiplierActive ? activeMech.multiplierFactor : 1
+      const effectivePoints = totalPoints * multiplier
 
-    const activeMech = state.mechanics[state.activeEvent]
-    const multiplier = activeMech.multiplierActive ? activeMech.multiplierFactor : 1
-    const effectivePoints = totalPoints * multiplier
+      const nextParticipants = participant
+        ? state.participants.map((p) =>
+            p.id === participant.id
+              ? {
+                  ...p,
+                  score: p.score + effectivePoints,
+                  gift: catalogItem?.name ?? event.giftName,
+                  giftIconUrl: catalogItem?.iconUrl ?? p.giftIconUrl,
+                  avatarUrl: p.avatarUrl || event.avatarUrl,
+                  name: p.name || event.displayName,
+                }
+              : p,
+          )
+        : state.participants
 
-    // Actualizar puntaje del participante si existe
-    const nextParticipants = participant
-      ? state.participants.map((p) =>
-          p.id === participant.id
-            ? { ...p, score: p.score + effectivePoints, gift: catalogItem?.name ?? event.giftName }
-            : p,
-        )
-      : state.participants
+      const now = new Date()
+      const timeStr = [now.getHours(), now.getMinutes(), now.getSeconds()]
+        .map((n) => String(n).padStart(2, '0'))
+        .join(':')
 
-    const now = new Date()
-    const timeStr = [now.getHours(), now.getMinutes(), now.getSeconds()]
-      .map((n) => String(n).padStart(2, '0'))
-      .join(':')
+      const nextEventId = Math.max(0, ...state.giftEvents.map((g) => g.id)) + 1
+      const externalId = `tk-${Date.now()}-${++giftExternalSeq}`
 
-    const nextEventId = Math.max(0, ...state.giftEvents.map((g) => g.id)) + 1
-
-    const nextState: WowmediaLiveState = {
-      ...state,
-      participants: nextParticipants,
-      totalEventsCount: state.totalEventsCount + 1,
-      giftEvents: [
-        {
-          id: nextEventId,
-          donor: donorHandle,
-          gift: catalogItem?.name ?? event.giftName,
-          points: effectivePoints,
-          time: timeStr,
-          participantId: participant?.id ?? 0,
-          room: state.room,
+      return {
+        ...state,
+        participants: nextParticipants,
+        totalEventsCount: state.totalEventsCount + 1,
+        giftEvents: [
+          {
+            id: nextEventId,
+            donor: donorHandle,
+            gift: catalogItem?.name ?? event.giftName,
+            points: effectivePoints,
+            time: timeStr,
+            participantId: participant?.id ?? 0,
+            room: state.room,
+            source: 'tiktok',
+            externalId,
+          },
+          ...state.giftEvents.slice(0, 199),
+        ],
+        mechanics: {
+          ...state.mechanics,
+          [state.activeEvent]: {
+            ...activeMech,
+            multiplierGiftProgress: activeMech.multiplierGiftProgress + 1,
+          },
         },
-        ...state.giftEvents.slice(0, 199), // máximo 200 en memoria
-      ],
-      mechanics: {
-        ...state.mechanics,
-        [state.activeEvent]: {
-          ...activeMech,
-          multiplierGiftProgress: activeMech.multiplierGiftProgress + 1,
-        },
-      },
-    }
-
-    await saveLiveState(nextState)
+      }
+    })
   } catch (err) {
     console.error('[TikTok connector] Error aplicando regalo al estado:', err)
   }
 }
 
-async function applyLikeToState(event: Extract<TikTokWorkerEvent, { type: 'like' }>): Promise<void> {
+async function applyLikeToState(
+  event: Extract<TikTokWorkerEvent, { type: 'like' }>,
+): Promise<void> {
   try {
-    const state = await getLiveState()
-    const cfg = state.configs[state.activeEvent]
-    if (!cfg.tapTapEnabled) return
+    await updateLiveState((state) => {
+      const cfg = state.configs[state.activeEvent]
+      if (!cfg.tapTapEnabled) return null
 
-    const likeCount = event.likeCount ?? 1
-    const pointsEarned = Math.floor(likeCount / cfg.tapTapLikesPerPoint) * cfg.tapTapPointsValue
-    if (pointsEarned <= 0) return
+      const likeCount = event.likeCount ?? 1
+      const pointsEarned = Math.floor(likeCount / cfg.tapTapLikesPerPoint) * cfg.tapTapPointsValue
+      if (pointsEarned <= 0) return null
 
-    const donorHandle = `@${event.username}`
-    const participant =
-      state.participants.find(
-        (p) => p.active && p.user.toLowerCase() === donorHandle.toLowerCase(),
-      ) ?? null
+      const donorHandle = `@${event.username}`
+      const participant =
+        state.participants.find(
+          (p) => p.active && p.user.toLowerCase() === donorHandle.toLowerCase(),
+        ) ?? null
 
-    if (!participant) return
+      if (!participant) return null
 
-    const nextParticipants = state.participants.map((p) =>
-      p.id === participant.id ? { ...p, score: p.score + pointsEarned } : p,
-    )
+      const nextParticipants = state.participants.map((p) =>
+        p.id === participant.id
+          ? {
+              ...p,
+              score: p.score + pointsEarned,
+              avatarUrl: p.avatarUrl || event.avatarUrl,
+            }
+          : p,
+      )
 
-    await saveLiveState({ ...state, participants: nextParticipants })
+      return { ...state, participants: nextParticipants }
+    })
   } catch (err) {
     console.error('[TikTok connector] Error aplicando likes al estado:', err)
   }

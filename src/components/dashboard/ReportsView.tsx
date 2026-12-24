@@ -20,8 +20,13 @@ export function ReportsView({ state }: { state: WowmediaLiveState }) {
     [state, appliedRoom, appliedDays],
   )
 
+  const roomHandles = useMemo(() => {
+    const fromState = (state.rooms ?? []).map((r) => r.handle)
+    return Array.from(new Set([...fromState, ...TIKTOK_ROOMS]))
+  }, [state.rooms])
+
   const accounts = useMemo(() => {
-    return TIKTOK_ROOMS.map((roomName) => {
+    return roomHandles.map((roomName) => {
       const roomSessions = state.sessions.filter((s) => s.room === roomName)
       const baseDiamonds = roomSessions.reduce((acc, s) => acc + s.diamonds, 0)
       const isLiveRoom = state.room === roomName && state.connected
@@ -35,7 +40,7 @@ export function ReportsView({ state }: { state: WowmediaLiveState }) {
         diamonds: baseDiamonds + liveScore,
       }
     })
-  }, [state.sessions, state.room, state.connected, state.participants])
+  }, [roomHandles, state.sessions, state.room, state.connected, state.participants])
 
   function applyFilters() {
     setAppliedRoom(selectedRoom)
@@ -178,7 +183,7 @@ export function ReportsView({ state }: { state: WowmediaLiveState }) {
           <Icon name="live" size={16} />
           <select value={selectedRoom} onChange={(e) => setSelectedRoom(e.target.value)}>
             <option value="Todas">Todas las salas</option>
-            {TIKTOK_ROOMS.map((room) => (
+            {roomHandles.map((room) => (
               <option key={room} value={room}>
                 {room}
               </option>

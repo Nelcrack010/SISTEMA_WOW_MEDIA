@@ -5,8 +5,8 @@ import { useRouter } from 'next/navigation'
 import { logoutAction } from '@/app/(frontend)/actions'
 import {
   EVENT_NAMES,
-  TIKTOK_ROOMS,
   createInitialLiveState,
+  createInitialRooms,
   formatClock,
 } from '@/lib/wowmedia-defaults'
 import type {
@@ -17,8 +17,10 @@ import type {
   ManagedUser,
   ObsWidgetConfig,
   Participant,
+  RoomInfo,
   Tab,
   TeamId,
+  TikTokRemoteGift,
   TimerStatus,
   WidgetStyle,
   WowmediaLiveState,
@@ -31,12 +33,13 @@ import {
   GiftCatalogDrawer,
   ParticipantDrawer,
   RegisterGiftModal,
+  RoomManagerDrawer,
 } from './dashboard/Drawers'
 import { ReportsView } from './dashboard/ReportsView'
 import { UserView } from './dashboard/UserView'
 import { WidgetsView } from './dashboard/WidgetsView'
 import { TikTokConnector } from './dashboard/TikTokConnector'
-import { Button, Icon, type IconName } from './dashboard/ui'
+import { Button, Icon, normalizeGiftKey, type IconName } from './dashboard/ui'
 
 const TABS: { name: Tab; icon: IconName }[] = [
   { name: 'En vivo', icon: 'live' },
@@ -45,6 +48,15 @@ const TABS: { name: Tab; icon: IconName }[] = [
   { name: 'Reportes', icon: 'report' },
   { name: 'Usuario', icon: 'users' },
 ]
+
+const EVENT_ICONS: Record<EventName, IconName> = {
+  Activaciones: 'sparkles',
+  VS: 'zap',
+  'Multi PK': 'users',
+  Equipos: 'trophy',
+  Metas: 'report',
+  'Papa Quemada': 'clock',
+}
 
 /**
  * Panel principal de WOWMEDIA LIVE con persistencia SQLite y sincronización en tiempo real hacia OBS.
@@ -62,17 +74,90 @@ export default function WowmediaDashboard({
   const [isLoggingOut, startLogout] = useTransition()
   const [tab, setTab] = useState<Tab>('En vivo')
   const [state, setState] = useState<WowmediaLiveState>(initialState)
+  const [sessionSeconds, setSessionSeconds] = useState(initialState.sessionSeconds)
   const [pendingEvent, setPendingEvent] = useState<EventName | null>(null)
   const [adjusting, setAdjusting] = useState<Participant | null>(null)
   const [editingParticipants, setEditingParticipants] = useState(false)
   const [editingCatalog, setEditingCatalog] = useState(false)
   const [registeringGift, setRegisteringGift] = useState(false)
+  const [managingRooms, setManagingRooms] = useState(false)
+  const [syncingParticipantId, setSyncingParticipantId] = useState<number | null>(null)
+  const [syncingAllParticipants, setSyncingAllParticipants] = useState(false)
+  const [syncingRoomId, setSyncingRoomId] = useState<string | null>(null)
+  const [syncingAllRooms, setSyncingAllRooms] = useState(false)
+  const [remoteGifts, setRemoteGifts] = useState<TikTokRemoteGift[]>([])
+  const [loadingRemoteGifts, setLoadingRemoteGifts] = useState(false)
+  const [flashParticipantId, setFlashParticipantId] = useState<number | null>(null)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
   const [syncStatus, setSyncStatus] = useState<'saved' | 'saving' | 'error'>('saved')
 
+  function syncRoomMembers(
+    roomsList: RoomInfo[] | undefined,
+    roomHandle: string,
+    currentParticipants: Participant[],
+  ): RoomInfo[] {
+    const base =
+      roomsList && roomsList.length > 0 ? roomsList : createInitialRooms(currentParticipants)
+    const id = roomHandle.trim().toLowerCase()
+    const exists = base.some((r) => r.id.toLowerCase() === id)
+    if (exists) {
+      return base.map((r) =>
+        r.id.toLowerCase() === id ? { ...r, participants: currentParticipants } : r,
+      )
+    }
+    return [
+      ...base,
+      {
+        id,
+        handle: roomHandle,
+        name: roomHandle.replace(/^@+/, ''),
+        tiktokUrl: `https://www.tiktok.com/${roomHandle}`,
+        participants: currentParticipants,
+      },
+    ]
+  }
+
+  /**
+   * Genera una huella estable del estado persistible ignorando contadores que avanzan cada segundo.
+   */
+  function buildSyncFingerprint(s: WowmediaLiveState): string {
+    const ev = s.activeEvent
+    const activeTimer = s.timers[ev]
+    const activeMech = s.mechanics[ev]
+    const normalizedRooms = syncRoomMembers(s.rooms, s.room, s.participants)
+
+    return JSON.stringify({
+      ...s,
+      rooms: normalizedRooms,
+      version: 0,
+      updatedAt: '',
+      sessionSeconds: 0,
+      timers:
+        activeTimer.status === 'running'
+          ? { ...s.timers, [ev]: { ...activeTimer, remainingSeconds: -1 } }
+          : s.timers,
+      mechanics: activeMech.multiplierActive
+        ? { ...s.mechanics, [ev]: { ...activeMech, multiplierSecondsLeft: -1 } }
+        : s.mechanics,
+    })
+  }
+
   const isFirstRender = useRef(true)
-  const lastSavedJson = useRef(JSON.stringify(initialState))
+  const lastSavedJson = useRef(buildSyncFingerprint(initialState))
+  const lastServerVersionRef = useRef(initialState.version ?? 0)
+  const clientVersionRef = useRef(initialState.version ?? 0)
+  const sessionSecondsRef = useRef(initialState.sessionSeconds)
+  const stateRef = useRef(state)
+  const isSavingRef = useRef(false)
+  const pendingSaveRef = useRef(false)
+  const forceImmediateSaveRef = useRef(false)
+  const saveTimerRef = useRef<number | null>(null)
+  const lastBgCheckpointRef = useRef(Date.now())
+  const skipNextPutRef = useRef(false)
   const channelRef = useRef<BroadcastChannel | null>(null)
+
+  sessionSecondsRef.current = sessionSeconds
+  stateRef.current = state
 
   const visibleTabs = useMemo(
     () => TABS.filter((t) => user.role === 'administrador' || t.name !== 'Reportes'),
@@ -88,6 +173,104 @@ export default function WowmediaDashboard({
     }, 2800)
   }
 
+  // Extraer iconos reales de regalos desde TikTok y vincularlos automáticamente al catálogo y participantes
+  async function loadTikTokGiftIcons(notify = false) {
+    setLoadingRemoteGifts(true)
+    try {
+      const res = await fetch('/api/wowmedia/tiktok-gifts?limit=160', { cache: 'no-store' })
+      if (!res.ok) return
+      const data = (await res.json()) as {
+        gifts?: TikTokRemoteGift[]
+        matchedByName?: Record<string, TikTokRemoteGift>
+      }
+      if (Array.isArray(data.gifts) && data.gifts.length > 0) {
+        setRemoteGifts(data.gifts)
+      }
+      const matched = data.matchedByName ?? {}
+      if (Object.keys(matched).length === 0) return
+
+      setState((prev) => {
+        let changed = false
+        const nextCatalog = prev.giftCatalog.map((item) => {
+          const hit = matched[normalizeGiftKey(item.name)]
+          if (!hit) return item
+          if (
+            item.iconUrl === hit.iconUrl &&
+            item.tiktokGiftId === hit.id &&
+            item.diamonds === hit.diamonds
+          ) {
+            return item
+          }
+          changed = true
+          return {
+            ...item,
+            iconUrl: hit.iconUrl,
+            tiktokGiftId: hit.id,
+            diamonds: hit.diamonds,
+          }
+        })
+
+        const iconForGift = (giftName: string) => {
+          const key = normalizeGiftKey(giftName)
+          return (
+            matched[key]?.iconUrl ??
+            nextCatalog.find((g) => normalizeGiftKey(g.name) === key)?.iconUrl
+          )
+        }
+
+        const nextParticipants = prev.participants.map((p) => {
+          const resolvedIcon = iconForGift(p.gift)
+          if (!resolvedIcon || resolvedIcon === p.giftIconUrl) return p
+          changed = true
+          return { ...p, giftIconUrl: resolvedIcon }
+        })
+
+        const nextRooms = prev.rooms?.map((r) => ({
+          ...r,
+          participants: r.participants.map((p) => {
+            const resolvedIcon = iconForGift(p.gift)
+            if (!resolvedIcon || resolvedIcon === p.giftIconUrl) return p
+            changed = true
+            return { ...p, giftIconUrl: resolvedIcon }
+          }),
+        }))
+
+        if (!changed) return prev
+
+        return {
+          ...prev,
+          giftCatalog: nextCatalog,
+          participants: nextParticipants,
+          rooms: nextRooms,
+        }
+      })
+
+      if (notify) {
+        showToast(`${data.gifts?.length ?? 0} iconos oficiales de TikTok extraídos y vinculados.`)
+      }
+    } catch {
+      if (notify) {
+        showToast('No se pudieron cargar los iconos de TikTok en este momento.')
+      }
+    } finally {
+      setLoadingRemoteGifts(false)
+    }
+  }
+
+  useEffect(() => {
+    void loadTikTokGiftIcons(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  function handleAssignParticipantGift(participantId: number, giftName: string, iconUrl?: string) {
+    setState((prev) => ({
+      ...prev,
+      participants: prev.participants.map((p) =>
+        p.id === participantId ? { ...p, gift: giftName, giftIconUrl: iconUrl ?? p.giftIconUrl } : p,
+      ),
+    }))
+  }
+
   // Inicializar BroadcastChannel para reflejo inmediato en ventanas OBS locales
   useEffect(() => {
     if (typeof BroadcastChannel === 'undefined') return
@@ -99,53 +282,207 @@ export default function WowmediaDashboard({
     }
   }, [])
 
-  // Emitir BroadcastChannel al instante y guardar cambios en SQLite con debounce
+  function triggerFlash(participantId: number) {
+    setFlashParticipantId(participantId)
+    window.setTimeout(() => {
+      setFlashParticipantId((curr) => (curr === participantId ? null : curr))
+    }, 950)
+  }
+
+  /**
+   * Envía el estado persistible a SQLite sin bloquear ni pisar eventos más recientes de TikTok.
+   */
+  async function persistStateToServer(snapshot: WowmediaLiveState, silent = false) {
+    if (isSavingRef.current) return
+    isSavingRef.current = true
+    if (!silent) setSyncStatus('saving')
+
+    try {
+      const payloadState: WowmediaLiveState = {
+        ...snapshot,
+        version: clientVersionRef.current,
+        sessionSeconds: sessionSecondsRef.current,
+        rooms: syncRoomMembers(snapshot.rooms, snapshot.room, snapshot.participants),
+      }
+      const res = await fetch('/api/wowmedia/state', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ state: payloadState }),
+      })
+      if (!res.ok) {
+        if (!silent) setSyncStatus('error')
+        return
+      }
+      const data = (await res.json().catch(() => null)) as { state?: WowmediaLiveState } | null
+      const saved = data?.state
+      if (saved) {
+        clientVersionRef.current = saved.version
+        lastServerVersionRef.current = saved.version
+        lastSavedJson.current = buildSyncFingerprint(saved)
+        lastBgCheckpointRef.current = Date.now()
+
+        // Si el servidor fusionó regalos nuevos de TikTok durante el PUT, reflejarlos de inmediato
+        const latestLocal = stateRef.current
+        if (
+          saved.totalEventsCount > latestLocal.totalEventsCount ||
+          saved.giftEvents.length > latestLocal.giftEvents.length
+        ) {
+          skipNextPutRef.current = true
+          setState((prev) => ({
+            ...prev,
+            version: saved.version,
+            giftEvents: saved.giftEvents,
+            totalEventsCount: Math.max(prev.totalEventsCount, saved.totalEventsCount),
+            participants: saved.participants,
+            rooms: saved.rooms ?? prev.rooms,
+          }))
+        }
+      } else {
+        lastSavedJson.current = buildSyncFingerprint(payloadState)
+      }
+      if (!silent) setSyncStatus('saved')
+    } catch {
+      if (!silent) setSyncStatus('error')
+    } finally {
+      isSavingRef.current = false
+    }
+  }
+
+  function scheduleCoreSave(delayMs = 450) {
+    pendingSaveRef.current = true
+    setSyncStatus('saving')
+
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current)
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      if (isSavingRef.current) {
+        // Reintentar brevemente si hay una escritura en curso para no perder cambios recientes
+        scheduleCoreSave(180)
+        return
+      }
+      saveTimerRef.current = null
+      pendingSaveRef.current = false
+      void persistStateToServer(stateRef.current, false)
+    }, delayMs)
+  }
+
+  // Emitir BroadcastChannel al instante y guardar cambios reales en SQLite con debounce
   useEffect(() => {
     if (isFirstRender.current) {
       isFirstRender.current = false
       return
     }
 
-    channelRef.current?.postMessage({ state })
+    const stateToPersist: WowmediaLiveState = {
+      ...state,
+      sessionSeconds: sessionSecondsRef.current,
+      rooms: syncRoomMembers(state.rooms, state.room, state.participants),
+    }
 
-    const serialized = JSON.stringify(state)
-    if (serialized === lastSavedJson.current) return
+    channelRef.current?.postMessage({ state: stateToPersist })
 
-    setSyncStatus('saving')
-    const timeout = window.setTimeout(async () => {
-      try {
-        const res = await fetch('/api/wowmedia/state', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ state }),
-        })
-        if (!res.ok) {
-          setSyncStatus('error')
-          return
-        }
-        lastSavedJson.current = serialized
-        setSyncStatus('saved')
-      } catch {
-        setSyncStatus('error')
+    if (skipNextPutRef.current) {
+      skipNextPutRef.current = false
+      lastSavedJson.current = buildSyncFingerprint(stateToPersist)
+      return
+    }
+
+    const fingerprint = buildSyncFingerprint(stateToPersist)
+    const coreChanged = fingerprint !== lastSavedJson.current || forceImmediateSaveRef.current
+
+    if (!coreChanged) {
+      // Guardar silenciosamente el progreso de reloj activo cada 5 segundos para OBS externo
+      const activeTimer = state.timers[state.activeEvent]
+      const activeMech = state.mechanics[state.activeEvent]
+      const hasActiveTick = activeTimer.status === 'running' || activeMech.multiplierActive
+      if (
+        hasActiveTick &&
+        !isSavingRef.current &&
+        !pendingSaveRef.current &&
+        Date.now() - lastBgCheckpointRef.current >= 5000
+      ) {
+        lastBgCheckpointRef.current = Date.now()
+        void persistStateToServer(stateToPersist, true)
       }
-    }, 550)
+      return
+    }
 
-    return () => window.clearTimeout(timeout)
+    forceImmediateSaveRef.current = false
+    scheduleCoreSave(450)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state])
 
-  // Reloj de sesión y temporizadores en vivo (1 segundo)
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current)
+      }
+    }
+  }, [])
+
+  // Sincronizar automáticamente regalos/likes reales de TikTok escritos en SQLite por el servidor
+  useEffect(() => {
+    const interval = window.setInterval(async () => {
+      // No pisar ediciones locales que estén pendientes o guardándose en este instante
+      if (isSavingRef.current || pendingSaveRef.current) return
+      try {
+        const tiktokRes = await fetch('/api/wowmedia/tiktok', { cache: 'no-store' })
+        if (!tiktokRes.ok) return
+        const tiktokData = (await tiktokRes.json()) as { tiktok?: { status?: string } }
+        if (tiktokData.tiktok?.status !== 'connected') return
+
+        const stateRes = await fetch('/api/wowmedia/state', { cache: 'no-store' })
+        if (!stateRes.ok) return
+        const data = (await stateRes.json()) as { state?: WowmediaLiveState }
+        const remote = data.state
+        if (!remote) return
+        if ((remote.version ?? 0) <= lastServerVersionRef.current) return
+        if (isSavingRef.current || pendingSaveRef.current) return
+
+        lastServerVersionRef.current = remote.version ?? lastServerVersionRef.current
+        clientVersionRef.current = remote.version ?? clientVersionRef.current
+        skipNextPutRef.current = true
+
+        setState((prev) => {
+          const nextMerged: WowmediaLiveState = {
+            ...prev,
+            version: remote.version,
+            room: remote.room || prev.room,
+            giftEvents: remote.giftEvents,
+            totalEventsCount: Math.max(prev.totalEventsCount, remote.totalEventsCount),
+            participants: remote.participants,
+            rooms: remote.rooms ?? prev.rooms,
+            mechanics: remote.mechanics ?? prev.mechanics,
+            connected: remote.connected,
+          }
+          lastSavedJson.current = buildSyncFingerprint(nextMerged)
+          return nextMerged
+        })
+      } catch {
+        // Ignorar errores momentáneos de red local
+      }
+    }, 2000)
+
+    return () => window.clearInterval(interval)
+  }, [])
+
+  // Reloj de sesión (aislado del estado persistido) y temporizadores en vivo (1 segundo)
   useEffect(() => {
     const interval = window.setInterval(() => {
+      if (stateRef.current.connected) {
+        setSessionSeconds((prev) => prev + 1)
+      }
+
       setState((prev) => {
         const activeEv = prev.activeEvent
         const activeTimer = prev.timers[activeEv]
         const activeMech = prev.mechanics[activeEv]
 
-        const shouldTickSession = prev.connected
         const shouldTickTimer = activeTimer.status === 'running' && activeTimer.remainingSeconds > 0
         const shouldTickMult = activeMech.multiplierActive && activeMech.multiplierSecondsLeft > 0
 
-        if (!shouldTickSession && !shouldTickTimer && !shouldTickMult) {
+        if (!shouldTickTimer && !shouldTickMult) {
           return prev
         }
 
@@ -171,7 +508,6 @@ export default function WowmediaDashboard({
 
         return {
           ...prev,
-          sessionSeconds: shouldTickSession ? prev.sessionSeconds + 1 : prev.sessionSeconds,
           timers: shouldTickTimer ? { ...prev.timers, [activeEv]: nextTimer } : prev.timers,
           mechanics: shouldTickMult ? { ...prev.mechanics, [activeEv]: nextMech } : prev.mechanics,
         }
@@ -221,6 +557,146 @@ export default function WowmediaDashboard({
     }
   }
 
+  function handleQuickAdjust(participantId: number, delta: number, sourceEvent?: EventName) {
+    setState((prev) => {
+      const target = prev.participants.find((p) => p.id === participantId)
+      if (!target) return prev
+      const eventKey = sourceEvent ?? prev.activeEvent
+      const mech = prev.mechanics[eventKey]
+      const appliedDelta = delta > 0 && mech.multiplierActive ? delta * mech.multiplierFactor : delta
+      const nextParticipants = prev.participants.map((p) =>
+        p.id === participantId ? { ...p, score: Math.max(0, p.score + appliedDelta) } : p,
+      )
+      const isPotatoCurrent =
+        prev.activeEvent === 'Papa Quemada' && prev.potato.currentTurnParticipantId === participantId
+      const nextTurnScore = isPotatoCurrent
+        ? Math.max(0, prev.potato.turnScore + appliedDelta)
+        : prev.potato.turnScore
+      const updated = checkAndAdvanceGoalLevel(prev, nextParticipants)
+      return {
+        ...updated,
+        totalEventsCount: prev.totalEventsCount + 1,
+        potato: { ...updated.potato, turnScore: nextTurnScore },
+      }
+    })
+    if (delta > 0) triggerFlash(participantId)
+  }
+
+  function handleResetActivationsRound() {
+    setState((prev) => {
+      const activePlayers = prev.participants
+        .filter((p) => p.active)
+        .sort((a, b) => b.score - a.score)
+      const totalDiamonds = activePlayers.reduce((sum, p) => sum + p.score, 0)
+      const topWinner = activePlayers[0]?.name ?? 'Sin ganadora'
+      const cfgDur = prev.configs.Activaciones.durationSeconds
+      const currTimer = prev.timers.Activaciones
+      const newSession = {
+        id: `ses-${Date.now()}`,
+        dateLabel: 'Hoy, reinicio activación',
+        room: prev.room,
+        mode: 'Activaciones' as const,
+        durationLabel: formatClock(Math.max(1, cfgDur - currTimer.remainingSeconds), true),
+        diamonds: totalDiamonds,
+        winner: topWinner,
+        status: 'Completada' as const,
+        unassignedCount: prev.giftEvents.filter(
+          (g) => g.participantId === 0 && g.room.toLowerCase() === prev.room.toLowerCase(),
+        ).length,
+      }
+
+      const resetParticipants = prev.participants.map((p) => ({ ...p, score: 0 }))
+      return {
+        ...prev,
+        participants: resetParticipants,
+        rooms: syncRoomMembers(prev.rooms, prev.room, resetParticipants),
+        timers: {
+          ...prev.timers,
+          Activaciones: {
+            ...currTimer,
+            remainingSeconds: cfgDur,
+            status: 'idle',
+            round: currTimer.round + 1,
+          },
+        },
+        mechanics: {
+          ...prev.mechanics,
+          Activaciones: {
+            ...prev.mechanics.Activaciones,
+            frozen: false,
+            frozenScores: {},
+            multiplierActive: false,
+            multiplierSecondsLeft: 0,
+            multiplierGiftProgress: 0,
+          },
+        },
+        sessions: totalDiamonds > 0 ? [newSession, ...prev.sessions.slice(0, 19)] : prev.sessions,
+      }
+    })
+    showToast('Nueva ronda de Activaciones lista. Puntajes en 0 y resumen guardado en Reportes.')
+  }
+
+  function handleAutoAssignRoomGifts() {
+    let matchedCount = 0
+    setState((prev) => {
+      const activePlayers = prev.participants.filter((p) => p.active)
+      const bonusById = new Map<number, { points: number; gift: string; iconUrl?: string }>()
+
+      const nextEvents = prev.giftEvents.map((e) => {
+        if (e.participantId !== 0) return e
+        if (e.room && e.room.toLowerCase() !== prev.room.toLowerCase()) return e
+        const donorKey = e.donor.trim().toLowerCase()
+        const match = activePlayers.find((p) => p.user.trim().toLowerCase() === donorKey)
+        if (!match) return e
+
+        matchedCount += 1
+        const catalogIcon = prev.giftCatalog.find(
+          (g) => normalizeGiftKey(g.name) === normalizeGiftKey(e.gift),
+        )?.iconUrl
+        const prevBonus = bonusById.get(match.id) ?? { points: 0, gift: e.gift, iconUrl: catalogIcon }
+        bonusById.set(match.id, {
+          points: prevBonus.points + e.points,
+          gift: e.gift,
+          iconUrl: catalogIcon ?? prevBonus.iconUrl,
+        })
+        return { ...e, participantId: match.id }
+      })
+
+      if (matchedCount === 0) return prev
+
+      const nextParticipants = prev.participants.map((p) => {
+        const b = bonusById.get(p.id)
+        if (!b) return p
+        return {
+          ...p,
+          score: p.score + b.points,
+          gift: b.gift,
+          giftIconUrl: b.iconUrl ?? p.giftIconUrl,
+        }
+      })
+
+      const activeMech = prev.mechanics[prev.activeEvent]
+      const updated = checkAndAdvanceGoalLevel(prev, nextParticipants)
+      return {
+        ...updated,
+        giftEvents: nextEvents,
+        mechanics: {
+          ...prev.mechanics,
+          [prev.activeEvent]: {
+            ...activeMech,
+            multiplierGiftProgress: activeMech.multiplierGiftProgress + matchedCount,
+          },
+        },
+      }
+    })
+
+    showToast(
+      matchedCount > 0
+        ? `${matchedCount} ${matchedCount === 1 ? 'regalo auto-asignado' : 'regalos auto-asignados'} por @usuario.`
+        : 'Ningún regalo pendiente coincide con el @usuario de un participante activo.',
+    )
+  }
+
   function handleAdjustParticipantScore(delta: number, _reason: string) {
     if (!adjusting) return
     const targetId = adjusting.id
@@ -258,7 +734,12 @@ export default function WowmediaDashboard({
     }))
   }
 
-  function handleAddParticipant(userHandle: string, customName?: string, teamId: TeamId = 'rosa') {
+  function handleAddParticipant(
+    userHandle: string,
+    customName?: string,
+    teamId: TeamId = 'rosa',
+    meta?: { avatarUrl?: string; verified?: boolean },
+  ) {
     const cleanHandle = userHandle.trim().startsWith('@')
       ? userHandle.trim()
       : `@${userHandle.trim()}`
@@ -272,7 +753,15 @@ export default function WowmediaDashboard({
         return {
           ...prev,
           participants: prev.participants.map((p) =>
-            p.id === existing.id ? { ...p, active: true, name: customName || p.name } : p,
+            p.id === existing.id
+              ? {
+                  ...p,
+                  active: true,
+                  name: customName || p.name,
+                  avatarUrl: meta?.avatarUrl ?? p.avatarUrl,
+                  verified: meta?.verified ?? p.verified,
+                }
+              : p,
           ),
         }
       }
@@ -300,11 +789,19 @@ export default function WowmediaDashboard({
             wins: 0,
             teamId,
             potatoStatus: 'espera',
+            avatarUrl: meta?.avatarUrl,
+            verified: meta?.verified,
+            tiktokLinked: Boolean(meta?.avatarUrl || meta?.verified),
+            tiktokUrl: `https://www.tiktok.com/${cleanHandle}`,
           },
         ],
       }
     })
-    showToast(`Participante ${cleanHandle} agregado sin detener la recolección.`)
+    showToast(
+      meta?.avatarUrl
+        ? `Cuenta real ${cleanHandle} vinculada con foto y nombre.`
+        : `Participante ${cleanHandle} agregado sin detener la recolección.`,
+    )
   }
 
   function handleUpdateParticipant(id: number, patch: Partial<Participant>) {
@@ -312,6 +809,364 @@ export default function WowmediaDashboard({
       ...prev,
       participants: prev.participants.map((p) => (p.id === id ? { ...p, ...patch } : p)),
     }))
+  }
+
+  async function fetchTikTokProfile(rawHandle: string) {
+    const clean = rawHandle.trim().replace(/^@+/, '')
+    if (clean.length < 2) return null
+    try {
+      const res = await fetch(
+        `/api/wowmedia/tiktok-profile?username=${encodeURIComponent(clean)}`,
+        { cache: 'no-store' },
+      )
+      if (!res.ok) return null
+      const data = (await res.json()) as {
+        profile?: {
+          found: boolean
+          username: string
+          displayName: string
+          avatarUrl?: string
+          verified?: boolean
+          followers?: number
+          isLive: boolean
+          profileUrl: string
+        }
+      }
+      return data.profile ?? null
+    } catch {
+      return null
+    }
+  }
+
+  async function handleSyncParticipantTikTok(participantId: number, handleOverride?: string) {
+    const target = state.participants.find((p) => p.id === participantId)
+    if (!target) return
+    const nextHandle = (handleOverride ?? target.user).trim().replace(/^@+/, '')
+    if (nextHandle.length < 2) {
+      showToast('Ingresa un @usuario válido de TikTok para vincular.')
+      return
+    }
+
+    setSyncingParticipantId(participantId)
+    try {
+      const profile = await fetchTikTokProfile(nextHandle)
+      if (profile?.found) {
+        setState((prev) => ({
+          ...prev,
+          participants: prev.participants.map((p) =>
+            p.id === participantId
+              ? {
+                  ...p,
+                  user: `@${profile.username}`,
+                  avatarUrl: profile.avatarUrl ?? p.avatarUrl,
+                  verified: Boolean(profile.verified),
+                  tiktokLinked: true,
+                  tiktokUrl: profile.profileUrl,
+                  isLive: profile.isLive,
+                  followers: profile.followers ?? p.followers,
+                }
+              : p,
+          ),
+        }))
+        showToast(
+          `${target.name} vinculado/a con @${profile.username}${profile.isLive ? ' · ¡EN VIVO!' : ' en TikTok.'}`,
+        )
+      } else {
+        setState((prev) => ({
+          ...prev,
+          participants: prev.participants.map((p) =>
+            p.id === participantId
+              ? {
+                  ...p,
+                  user: `@${nextHandle}`,
+                  tiktokLinked: false,
+                  tiktokUrl: `https://www.tiktok.com/@${nextHandle}`,
+                  isLive: false,
+                }
+              : p,
+          ),
+        }))
+        showToast(`No se encontró la cuenta pública @${nextHandle} en TikTok. Verifica el usuario.`)
+      }
+    } finally {
+      setSyncingParticipantId(null)
+    }
+  }
+
+  function handleSwitchRoom(nextRoomHandle: string) {
+    const normalizedHandle = nextRoomHandle.trim().startsWith('@')
+      ? nextRoomHandle.trim()
+      : `@${nextRoomHandle.trim()}`
+    if (!normalizedHandle || normalizedHandle.length < 2) return
+
+    setState((prev) => {
+      if (normalizedHandle.toLowerCase() === prev.room.toLowerCase()) return prev
+      const syncedRooms = syncRoomMembers(prev.rooms, prev.room, prev.participants)
+      let targetRoom = syncedRooms.find(
+        (r) => r.id.toLowerCase() === normalizedHandle.toLowerCase(),
+      )
+      let nextRooms = syncedRooms
+      if (!targetRoom) {
+        targetRoom = {
+          id: normalizedHandle.toLowerCase(),
+          handle: normalizedHandle,
+          name: normalizedHandle.replace(/^@+/, ''),
+          tiktokUrl: `https://www.tiktok.com/${normalizedHandle}`,
+          participants: [],
+        }
+        nextRooms = [...syncedRooms, targetRoom]
+      }
+
+      const nextParticipants = targetRoom.participants
+      const activeIds = nextParticipants.filter((p) => p.active).map((p) => p.id)
+      const fallbackLeft = activeIds[0] ?? 1
+      const fallbackRight = activeIds[1] ?? fallbackLeft
+
+      return {
+        ...prev,
+        room: targetRoom.handle,
+        rooms: nextRooms,
+        participants: nextParticipants,
+        vs: {
+          ...prev.vs,
+          leftParticipantId: activeIds.includes(prev.vs.leftParticipantId)
+            ? prev.vs.leftParticipantId
+            : fallbackLeft,
+          rightParticipantId: activeIds.includes(prev.vs.rightParticipantId)
+            ? prev.vs.rightParticipantId
+            : fallbackRight,
+        },
+        goals: {
+          ...prev.goals,
+          representativeId: activeIds.includes(prev.goals.representativeId)
+            ? prev.goals.representativeId
+            : fallbackLeft,
+        },
+        potato: {
+          ...prev.potato,
+          currentTurnParticipantId: activeIds.includes(prev.potato.currentTurnParticipantId)
+            ? prev.potato.currentTurnParticipantId
+            : fallbackLeft,
+        },
+      }
+    })
+    showToast(`Cambiaste a la sala ${normalizedHandle} con sus propios miembros.`)
+  }
+
+  function handleAddRoom(payload: {
+    handle: string
+    name?: string
+    avatarUrl?: string
+    verified?: boolean
+    isLive?: boolean
+    addHostAsMember: boolean
+  }) {
+    const cleanHandle = payload.handle.trim().startsWith('@')
+      ? payload.handle.trim()
+      : `@${payload.handle.trim()}`
+    const roomId = cleanHandle.toLowerCase()
+
+    setState((prev) => {
+      const syncedRooms = syncRoomMembers(prev.rooms, prev.room, prev.participants)
+      if (syncedRooms.some((r) => r.id.toLowerCase() === roomId)) {
+        const existing = syncedRooms.find((r) => r.id.toLowerCase() === roomId)!
+        return {
+          ...prev,
+          room: existing.handle,
+          rooms: syncedRooms,
+          participants: existing.participants,
+        }
+      }
+
+      const displayName = payload.name?.trim() || cleanHandle.replace(/^@+/, '')
+      const initialMembers: Participant[] = payload.addHostAsMember
+        ? [
+            {
+              id: 1,
+              name: displayName,
+              user: cleanHandle,
+              gift: prev.giftCatalog[0]?.name ?? 'Rosa',
+              score: 0,
+              active: true,
+              wins: 0,
+              teamId: 'rosa',
+              potatoStatus: 'turno',
+              avatarUrl: payload.avatarUrl,
+              verified: payload.verified,
+              tiktokLinked: Boolean(payload.avatarUrl || payload.verified),
+              tiktokUrl: `https://www.tiktok.com/${cleanHandle}`,
+              isLive: payload.isLive,
+            },
+          ]
+        : []
+
+      const newRoom: RoomInfo = {
+        id: roomId,
+        handle: cleanHandle,
+        name: displayName,
+        avatarUrl: payload.avatarUrl,
+        verified: payload.verified,
+        tiktokLinked: Boolean(payload.avatarUrl || payload.verified),
+        tiktokUrl: `https://www.tiktok.com/${cleanHandle}`,
+        isLive: payload.isLive,
+        participants: initialMembers,
+      }
+
+      return {
+        ...prev,
+        room: newRoom.handle,
+        rooms: [...syncedRooms, newRoom],
+        participants: initialMembers,
+        vs: { ...prev.vs, leftParticipantId: 1, rightParticipantId: 1 },
+        goals: { ...prev.goals, representativeId: 1 },
+        potato: { ...prev.potato, currentTurnParticipantId: 1, turnScore: 0, championParticipantId: null },
+      }
+    })
+    showToast(`Sala ${cleanHandle} añadida y activada con sus propios miembros.`)
+  }
+
+  async function handleSyncRoomTikTok(roomId: string) {
+    const roomsList = state.rooms ?? createInitialRooms(state.participants)
+    const target = roomsList.find((r) => r.id.toLowerCase() === roomId.toLowerCase())
+    if (!target) return
+
+    setSyncingRoomId(roomId)
+    try {
+      const profile = await fetchTikTokProfile(target.handle)
+      if (profile?.found) {
+        setState((prev) => {
+          const synced = syncRoomMembers(prev.rooms, prev.room, prev.participants)
+          return {
+            ...prev,
+            rooms: synced.map((r) =>
+              r.id.toLowerCase() === roomId.toLowerCase()
+                ? {
+                    ...r,
+                    name: profile.displayName || r.name,
+                    avatarUrl: profile.avatarUrl ?? r.avatarUrl,
+                    verified: Boolean(profile.verified),
+                    tiktokLinked: true,
+                    tiktokUrl: profile.profileUrl,
+                    isLive: profile.isLive,
+                  }
+                : r,
+            ),
+          }
+        })
+        showToast(
+          `Sala ${target.handle} vinculada con TikTok${profile.isLive ? ' · ¡EN VIVO!' : '.'}`,
+        )
+      } else {
+        showToast(`No se encontró la cuenta pública ${target.handle} en TikTok.`)
+      }
+    } finally {
+      setSyncingRoomId(null)
+    }
+  }
+
+  async function handleSyncAllRoomsTikTok() {
+    const roomsList = state.rooms ?? createInitialRooms(state.participants)
+    setSyncingAllRooms(true)
+    try {
+      const results = await Promise.all(
+        roomsList.map(async (r) => ({
+          id: r.id,
+          profile: await fetchTikTokProfile(r.handle),
+        })),
+      )
+      const map = new Map(results.map((x) => [x.id.toLowerCase(), x.profile]))
+      let linked = 0
+      setState((prev) => {
+        const synced = syncRoomMembers(prev.rooms, prev.room, prev.participants)
+        return {
+          ...prev,
+          rooms: synced.map((r) => {
+            const p = map.get(r.id.toLowerCase())
+            if (p?.found) {
+              linked += 1
+              return {
+                ...r,
+                name: p.displayName || r.name,
+                avatarUrl: p.avatarUrl ?? r.avatarUrl,
+                verified: Boolean(p.verified),
+                tiktokLinked: true,
+                tiktokUrl: p.profileUrl,
+                isLive: p.isLive,
+              }
+            }
+            return r
+          }),
+        }
+      })
+      showToast(
+        linked > 0
+          ? `${linked} de ${roomsList.length} salas vinculadas con cuentas reales de TikTok.`
+          : 'No se pudieron verificar las cuentas de las salas en este momento.',
+      )
+    } finally {
+      setSyncingAllRooms(false)
+    }
+  }
+
+  function handleDeleteRoom(roomId: string) {
+    setState((prev) => {
+      const synced = syncRoomMembers(prev.rooms, prev.room, prev.participants)
+      if (synced.length <= 1) return prev
+      const nextRooms = synced.filter((r) => r.id.toLowerCase() !== roomId.toLowerCase())
+      return { ...prev, rooms: nextRooms }
+    })
+    showToast('Sala eliminada del listado.')
+  }
+
+  async function handleSyncAllParticipantsTikTok() {
+    const activeList = state.participants.filter((p) => p.active)
+    if (activeList.length === 0) return
+    setSyncingAllParticipants(true)
+    try {
+      const results = await Promise.all(
+        activeList.map(async (p) => ({
+          id: p.id,
+          handle: p.user.replace(/^@+/, ''),
+          profile: await fetchTikTokProfile(p.user),
+        })),
+      )
+
+      let linkedCount = 0
+      const resultMap = new Map(results.map((r) => [r.id, r]))
+
+      setState((prev) => ({
+        ...prev,
+        participants: prev.participants.map((p) => {
+          const entry = resultMap.get(p.id)
+          if (!entry) return p
+          if (entry.profile?.found) {
+            linkedCount += 1
+            return {
+              ...p,
+              user: `@${entry.profile.username}`,
+              avatarUrl: entry.profile.avatarUrl ?? p.avatarUrl,
+              verified: Boolean(entry.profile.verified),
+              tiktokLinked: true,
+              tiktokUrl: entry.profile.profileUrl,
+              isLive: entry.profile.isLive,
+              followers: entry.profile.followers ?? p.followers,
+            }
+          }
+          return {
+            ...p,
+            tiktokUrl: `https://www.tiktok.com/@${entry.handle}`,
+          }
+        }),
+      }))
+
+      showToast(
+        linkedCount > 0
+          ? `${linkedCount} de ${activeList.length} participantes vinculados con cuentas reales de TikTok.`
+          : 'No se pudieron verificar cuentas públicas. Revisa los @usuario de cada participante.',
+      )
+    } finally {
+      setSyncingAllParticipants(false)
+    }
   }
 
   function handleRemoveParticipant(id: number) {
@@ -329,19 +1184,22 @@ export default function WowmediaDashboard({
       const currentEvent = prev.giftEvents.find((e) => e.id === eventId)
       if (!currentEvent || currentEvent.participantId === nextParticipantId) return prev
 
-      const activeMech = prev.mechanics[prev.activeEvent]
-      const factor = activeMech.multiplierActive ? activeMech.multiplierFactor : 1
-      const deltaPoints = currentEvent.points * factor
+      // Usar los puntos exactos ya registrados del evento para evitar doble multiplicación al reasignar
+      const exactPoints = currentEvent.points
+      const giftIcon = prev.giftCatalog.find(
+        (g) => normalizeGiftKey(g.name) === normalizeGiftKey(currentEvent.gift),
+      )?.iconUrl
 
       const nextParticipants = prev.participants.map((p) => {
         if (p.id === currentEvent.participantId) {
-          return { ...p, score: Math.max(0, p.score - currentEvent.points) }
+          return { ...p, score: Math.max(0, p.score - exactPoints) }
         }
         if (p.id === nextParticipantId) {
           return {
             ...p,
-            score: p.score + deltaPoints,
+            score: p.score + exactPoints,
             gift: currentEvent.gift,
+            giftIconUrl: giftIcon ?? p.giftIconUrl,
           }
         }
         return p
@@ -351,6 +1209,11 @@ export default function WowmediaDashboard({
         e.id === eventId ? { ...e, participantId: nextParticipantId } : e,
       )
 
+      const activeMech = prev.mechanics[prev.activeEvent]
+      const wasUnassigned = currentEvent.participantId === 0
+      const nowUnassigned = nextParticipantId === 0
+      const progressDelta = wasUnassigned && !nowUnassigned ? 1 : !wasUnassigned && nowUnassigned ? -1 : 0
+
       const updated = checkAndAdvanceGoalLevel(prev, nextParticipants)
       return {
         ...updated,
@@ -359,14 +1222,12 @@ export default function WowmediaDashboard({
           ...prev.mechanics,
           [prev.activeEvent]: {
             ...activeMech,
-            multiplierGiftProgress:
-              nextParticipantId > 0
-                ? activeMech.multiplierGiftProgress + 1
-                : activeMech.multiplierGiftProgress,
+            multiplierGiftProgress: Math.max(0, activeMech.multiplierGiftProgress + progressDelta),
           },
         },
       }
     })
+    if (nextParticipantId > 0) triggerFlash(nextParticipantId)
   }
 
   function handleCreateGiftEvent(payload: { donor: string; giftId: number; participantId: number }) {
@@ -432,6 +1293,7 @@ export default function WowmediaDashboard({
     nextRemaining: number,
     alsoUpdateDefault = false,
   ) {
+    forceImmediateSaveRef.current = true
     setState((prev) => {
       const curr = prev.timers[event]
       const nextDuration = alsoUpdateDefault ? nextRemaining : curr.durationSeconds
@@ -932,62 +1794,93 @@ export default function WowmediaDashboard({
       </header>
 
       <main className="main-content">
-        {toastMessage && <div className="sync-success global-toast">{toastMessage}</div>}
+        {toastMessage && (
+          <div className="global-toast" role="status" aria-live="polite">
+            <span className="global-toast-icon">
+              <Icon name="check" size={14} />
+            </span>
+            <span>{toastMessage}</span>
+            <button type="button" onClick={() => setToastMessage(null)} aria-label="Cerrar notificación">
+              <Icon name="x" size={13} />
+            </button>
+          </div>
+        )}
 
         {tab === 'En vivo' && (
           <>
             <div className="modebar">
-              <span className="mode-label">Vista de evento</span>
-              {EVENT_NAMES.map((name) => (
-                <button
-                  type="button"
-                  key={name}
-                  className={`${state.selectedEvent === name ? 'mode-active' : ''} ${
-                    state.activeEvent === name ? 'event-running' : ''
-                  }`}
-                  onClick={() => setState((prev) => ({ ...prev, selectedEvent: name }))}
-                >
-                  {name}
-                  {state.activeEvent === name && <i />}
-                </button>
-              ))}
+              <span className="mode-label">Dinámicas</span>
+              <div className="modebar-pills">
+                {EVENT_NAMES.map((name) => (
+                  <button
+                    type="button"
+                    key={name}
+                    className={`${state.selectedEvent === name ? 'mode-active' : ''} ${
+                      state.activeEvent === name ? 'event-running' : ''
+                    }`}
+                    onClick={() => setState((prev) => ({ ...prev, selectedEvent: name }))}
+                  >
+                    <Icon name={EVENT_ICONS[name]} size={14} />
+                    <span>{name}</span>
+                    {state.activeEvent === name && <i title="Activo en sala" />}
+                  </button>
+                ))}
+              </div>
               <span className="round-status">
                 <i />
-                Activo: {state.activeEvent}
+                En vivo: <strong>{state.activeEvent}</strong>
               </span>
             </div>
 
             <div className={`event-context ${selectedActive ? 'is-active' : ''}`}>
-              <div>
-                <span>{selectedActive ? 'EVENTO ACTIVO' : 'VISTA PREVIA'}</span>
+              <span className="event-context-dot" aria-hidden="true" />
+              <div className="event-context-copy">
+                <span>{selectedActive ? 'OPERANDO EN SALA' : 'MODO VISTA PREVIA'}</span>
                 <strong>
                   {selectedActive
-                    ? `${state.selectedEvent} está operando en ${state.room}`
-                    : `${state.activeEvent} continúa activo sin interrupción`}
+                    ? `${state.selectedEvent} en ${state.room} · ${state.participants.filter((p) => p.active).length} miembros activos`
+                    : `${state.activeEvent} sigue recolectando en segundo plano mientras revisas ${state.selectedEvent}`}
                 </strong>
               </div>
-              <Button
-                tone="primary"
-                icon="copy"
-                onClick={() => handleApplyToAll(state.selectedEvent)}
-              >
-                Aplicar a todos
-              </Button>
-              {!selectedActive && (
+              <div className="event-context-actions">
                 <Button
-                  tone="primary"
-                  onClick={() => setPendingEvent(state.selectedEvent)}
+                  icon="users"
+                  onClick={() => setManagingRooms(true)}
                 >
-                  Activar {state.selectedEvent}
+                  Salas ({(state.rooms ?? []).length})
                 </Button>
-              )}
+                <Button
+                  icon="copy"
+                  onClick={() => handleApplyToAll(state.selectedEvent)}
+                >
+                  Aplicar reglas a todos
+                </Button>
+                {!selectedActive && (
+                  <Button
+                    tone="primary"
+                    icon="play"
+                    onClick={() => setPendingEvent(state.selectedEvent)}
+                  >
+                    Activar {state.selectedEvent}
+                  </Button>
+                )}
+              </div>
             </div>
 
             {state.selectedEvent === 'Activaciones' ? (
               <ActivationsView
                 state={state}
                 isActive={selectedActive}
+                flashParticipantId={flashParticipantId}
                 onAdjust={setAdjusting}
+                onQuickAdjust={(id, delta) => handleQuickAdjust(id, delta, 'Activaciones')}
+                onAssignParticipantGift={handleAssignParticipantGift}
+                onAutoAssignRoomGifts={handleAutoAssignRoomGifts}
+                onResetRound={handleResetActivationsRound}
+                onSyncParticipant={handleSyncParticipantTikTok}
+                onSyncAllParticipants={handleSyncAllParticipantsTikTok}
+                syncingParticipantId={syncingParticipantId}
+                syncingAllParticipants={syncingAllParticipants}
                 onEditParticipants={() => setEditingParticipants(true)}
                 onOpenCatalog={() => setEditingCatalog(true)}
                 onOpenRegisterGift={() => setRegisteringGift(true)}
@@ -1034,9 +1927,15 @@ export default function WowmediaDashboard({
             state={state}
             onEditParticipants={() => setEditingParticipants(true)}
             onOpenCatalog={() => setEditingCatalog(true)}
-            onAddParticipant={(handle) => handleAddParticipant(handle)}
+            onAddParticipant={(handle, name, meta) =>
+              handleAddParticipant(handle, name, 'rosa', meta)
+            }
             onUpdateParticipant={handleUpdateParticipant}
             onToggleParticipant={handleToggleParticipant}
+            onSyncParticipant={handleSyncParticipantTikTok}
+            onSyncAllParticipants={handleSyncAllParticipantsTikTok}
+            syncingParticipantId={syncingParticipantId}
+            syncingAllParticipants={syncingAllParticipants}
             onUpdateConfig={handleUpdateConfig}
             onUpdateDefaultDuration={handleUpdateDefaultDuration}
             onApplyToAll={handleApplyToAll}
@@ -1073,29 +1972,49 @@ export default function WowmediaDashboard({
           <span>Sala</span>
           <div>
             <span className="room-avatar">{state.room.slice(1, 2).toUpperCase() || 'W'}</span>
-            <input
-              aria-label="Usuario de TikTok de la sala"
-              list="tiktok-rooms"
+            <select
+              aria-label="Seleccionar sala de TikTok"
+              className="room-switcher-select"
               value={state.room}
-              onChange={(e) =>
-                setState((prev) => ({
-                  ...prev,
-                  room: e.target.value.startsWith('@') ? e.target.value : `@${e.target.value}`,
-                }))
-              }
-            />
-            <Icon name="search" size={14} />
+              onChange={(e) => handleSwitchRoom(e.target.value)}
+            >
+              {(state.rooms && state.rooms.length > 0
+                ? state.rooms
+                : createInitialRooms(state.participants)
+              ).map((r) => (
+                <option key={r.id} value={r.handle}>
+                  {r.handle} ({r.participants.length})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="room-add-chip"
+              onClick={() => setManagingRooms(true)}
+              title="Gestionar o añadir otra sala de TikTok"
+            >
+              + Sala
+            </button>
           </div>
-          <datalist id="tiktok-rooms">
-            {TIKTOK_ROOMS.map((r) => (
-              <option key={r} value={r} />
-            ))}
-          </datalist>
         </div>
 
         <span className="divider" />
 
-        <TikTokConnector room={state.room} />
+        <TikTokConnector
+          room={state.room}
+          onRoomLinked={(handle, profile) => {
+            if (handle.toLowerCase() !== state.room.toLowerCase()) {
+              handleSwitchRoom(handle)
+            }
+            if (profile?.found) {
+              showToast(
+                `Conectando a ${profile.displayName} (${handle})${
+                  profile.isLive ? ' · ¡En vivo!' : ''
+                }`,
+              )
+            }
+          }}
+        />
 
         <span className={`sync-pill ${syncStatus}`}>
           {syncStatus === 'saving'
@@ -1107,7 +2026,7 @@ export default function WowmediaDashboard({
 
         <div className="session-time">
           <span>Tiempo de sesión</span>
-          <strong>{formatClock(state.sessionSeconds, true)}</strong>
+          <strong>{formatClock(sessionSeconds, true)}</strong>
         </div>
 
         <div className="live-data">
@@ -1172,6 +2091,10 @@ export default function WowmediaDashboard({
           onToggle={handleToggleParticipant}
           onAdd={handleAddParticipant}
           onUpdateParticipant={handleUpdateParticipant}
+          onSyncParticipant={handleSyncParticipantTikTok}
+          onSyncAllParticipants={handleSyncAllParticipantsTikTok}
+          syncingParticipantId={syncingParticipantId}
+          syncingAllParticipants={syncingAllParticipants}
           onRemove={handleRemoveParticipant}
         />
       )}
@@ -1179,6 +2102,9 @@ export default function WowmediaDashboard({
       {editingCatalog && (
         <GiftCatalogDrawer
           catalog={state.giftCatalog}
+          remoteGifts={remoteGifts}
+          loadingRemote={loadingRemoteGifts}
+          onRefreshRemote={() => void loadTikTokGiftIcons(true)}
           onClose={() => setEditingCatalog(false)}
           onSaveCatalog={handleSaveCatalog}
         />
@@ -1190,6 +2116,21 @@ export default function WowmediaDashboard({
           participants={state.participants}
           onClose={() => setRegisteringGift(false)}
           onCreate={handleCreateGiftEvent}
+        />
+      )}
+
+      {managingRooms && (
+        <RoomManagerDrawer
+          rooms={syncRoomMembers(state.rooms, state.room, state.participants)}
+          activeRoomHandle={state.room}
+          onClose={() => setManagingRooms(false)}
+          onSelectRoom={handleSwitchRoom}
+          onAddRoom={handleAddRoom}
+          onSyncRoom={handleSyncRoomTikTok}
+          onSyncAllRooms={handleSyncAllRoomsTikTok}
+          onDeleteRoom={handleDeleteRoom}
+          syncingRoomId={syncingRoomId}
+          syncingAllRooms={syncingAllRooms}
         />
       )}
     </div>

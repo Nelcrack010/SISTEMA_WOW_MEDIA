@@ -27,6 +27,13 @@ export type Participant = {
   wins: number
   teamId: TeamId
   potatoStatus: PotatoStatus
+  avatarUrl?: string
+  verified?: boolean
+  tiktokLinked?: boolean
+  tiktokUrl?: string
+  isLive?: boolean
+  followers?: number
+  giftIconUrl?: string
 }
 
 export type GiftCatalogItem = {
@@ -34,6 +41,17 @@ export type GiftCatalogItem = {
   name: string
   points: number
   category: 'Básico' | 'Medio' | 'Premium'
+  iconUrl?: string
+  tiktokGiftId?: number
+  diamonds?: number
+}
+
+export type TikTokRemoteGift = {
+  id: number
+  name: string
+  diamonds: number
+  iconUrl: string
+  isAnimated?: boolean
 }
 
 export type GiftEvent = {
@@ -44,6 +62,8 @@ export type GiftEvent = {
   time: string
   participantId: number
   room: string
+  source?: 'tiktok' | 'manual'
+  externalId?: string
 }
 
 export type EventTimerState = {
@@ -131,10 +151,23 @@ export type SessionReportRecord = {
   unassignedCount: number
 }
 
+export type RoomInfo = {
+  id: string
+  handle: string
+  name: string
+  avatarUrl?: string
+  verified?: boolean
+  tiktokLinked?: boolean
+  tiktokUrl?: string
+  isLive?: boolean
+  participants: Participant[]
+}
+
 export type WowmediaLiveState = {
   version: number
   updatedAt: string
   room: string
+  rooms?: RoomInfo[]
   connected: boolean
   sessionSeconds: number
   totalEventsCount: number

@@ -19,6 +19,7 @@ const nextConfig: NextConfig = {
   turbopack: {
     root: path.resolve(dirname),
   },
+  serverExternalPackages: ['tiktok-live-connector'],
   output: 'standalone',
   images: {
     loader: 'custom',

@@ -75,6 +75,7 @@ export function ObsWidgetRenderer({
             hideScore={fogActive}
             hideName={hideNames}
             displayScore={leftScore}
+            giftCatalog={state.giftCatalog}
           />
           {obsCfg.showWinsMvp && (
             <small className="obs-wins-pill">
@@ -110,6 +111,7 @@ export function ObsWidgetRenderer({
             hideScore={fogActive}
             hideName={hideNames}
             displayScore={rightScore}
+            giftCatalog={state.giftCatalog}
           />
           {obsCfg.showWinsMvp && (
             <small className="obs-wins-pill">
@@ -259,6 +261,7 @@ export function ObsWidgetRenderer({
               hideScore={fogActive}
               hideName={hideNames}
               displayScore={getScore(x)}
+              giftCatalog={state.giftCatalog}
             />
           ))}
         </div>
@@ -289,6 +292,7 @@ export function ObsWidgetRenderer({
             hideScore={fogActive}
             hideName={hideNames}
             displayScore={getScore(x)}
+            giftCatalog={state.giftCatalog}
           />
         ))}
       </div>

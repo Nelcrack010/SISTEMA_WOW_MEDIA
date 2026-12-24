@@ -63,3 +63,13 @@ La aplicación puede ejecutarse y empaquetarse como programa de escritorio sin s
   ```
 
 El servidor embebido escucha localmente en `http://127.0.0.1:38450` (compatible con Browser Source de OBS en la misma PC) y guarda la base SQLite (`wowmedia.db`), archivos de `media/` y registros en la carpeta de datos del usuario (`app.getPath('userData')`), copiando `data/wowmedia.db` la primera vez si existe.
+
+<!-- BEGIN:nextjs-agent-rules -->
+
+## This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
+<!-- END:nextjs-agent-rules -->

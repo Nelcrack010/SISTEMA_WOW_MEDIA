@@ -37,6 +37,11 @@ const baseSqlite = sqliteAdapter({
   client: {
     url: databaseUrl,
   },
+  // Habilita modo WAL y espera ante bloqueos para evitar colisiones entre panel, OBS y TikTok Live
+  busyTimeout: 5000,
+  wal: {
+    synchronous: 'NORMAL',
+  },
   migrationDir: path.resolve(dirname, 'migrations'),
   prodMigrations: migrations,
 })
