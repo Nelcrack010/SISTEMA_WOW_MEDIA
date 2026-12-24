@@ -1,0 +1,246 @@
+'use client'
+
+import { useEffect, useRef, useState } from 'react'
+import { Icon } from '@/components/dashboard/ui'
+import type { EventMechanicsState, EventTimerState, Participant } from '@/types/wowmedia'
+
+// Partículas determinísticas para evitar discrepancias de hidratación SSR/CSR
+const SNOW_FLAKES = [
+  { left: '6%', delay: '0s', duration: '4.8s', size: 13 },
+  { left: '16%', delay: '-1.6s', duration: '5.6s', size: 10 },
+  { left: '27%', delay: '-2.9s', duration: '4.4s', size: 14 },
+  { left: '38%', delay: '-0.8s', duration: '6.1s', size: 11 },
+  { left: '51%', delay: '-3.4s', duration: '5.1s', size: 15 },
+  { left: '64%', delay: '-1.2s', duration: '4.6s', size: 10 },
+  { left: '75%', delay: '-2.5s', duration: '5.8s', size: 13 },
+  { left: '87%', delay: '-0.4s', duration: '4.9s', size: 12 },
+  { left: '94%', delay: '-3.1s', duration: '5.4s', size: 11 },
+]
+
+const SPARK_PARTICLES = [
+  { left: '8%', delay: '0s', duration: '1.7s', scale: 0.9 },
+  { left: '20%', delay: '-0.7s', duration: '1.4s', scale: 1.15 },
+  { left: '34%', delay: '-1.1s', duration: '1.9s', scale: 0.85 },
+  { left: '49%', delay: '-0.3s', duration: '1.5s', scale: 1.2 },
+  { left: '63%', delay: '-0.9s', duration: '1.8s', scale: 1 },
+  { left: '77%', delay: '-0.5s', duration: '1.35s', scale: 1.1 },
+  { left: '90%', delay: '-1.3s', duration: '1.65s', scale: 0.95 },
+]
+
+const CELEBRATION_SPARKS = [
+  { left: '12%', delay: '0s', duration: '2.4s' },
+  { left: '28%', delay: '-0.8s', duration: '2.1s' },
+  { left: '48%', delay: '-1.4s', duration: '2.6s' },
+  { left: '68%', delay: '-0.4s', duration: '2.2s' },
+  { left: '86%', delay: '-1.1s', duration: '2.5s' },
+]
+
+/**
+ * Detecta incrementos de puntaje en tiempo real para disparar animaciones "+pts" en los overlays.
+ */
+export function useScoreGainFlash(
+  participants: Participant[],
+  getScore: (p: Participant) => number,
+  depsKey: string,
+): Record<number, number> {
+  const prevScoresRef = useRef<Record<number, number> | null>(null)
+  const [recentGains, setRecentGains] = useState<Record<number, number>>({})
+
+  useEffect(() => {
+    const nextSnapshot: Record<number, number> = {}
+    const gains: Record<number, number> = {}
+
+    for (const p of participants) {
+      const scoreNow = getScore(p)
+      nextSnapshot[p.id] = scoreNow
+      if (prevScoresRef.current && p.id in prevScoresRef.current) {
+        const delta = scoreNow - prevScoresRef.current[p.id]
+        if (delta > 0) {
+          gains[p.id] = delta
+        }
+      }
+    }
+
+    prevScoresRef.current = nextSnapshot
+
+    if (Object.keys(gains).length > 0) {
+      setRecentGains((prev) => ({ ...prev, ...gains }))
+      const timerId = window.setTimeout(() => {
+        setRecentGains((curr) => {
+          const updated = { ...curr }
+          for (const idKey of Object.keys(gains)) {
+            delete updated[Number(idKey)]
+          }
+          return updated
+        })
+      }, 1350)
+      return () => window.clearTimeout(timerId)
+    }
+    return undefined
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [participants, depsKey])
+
+  return recentGains
+}
+
+/**
+ * Capas de partículas y efectos especiales animados para los overlays transparentes de TikTok.
+ */
+export function LiveOverlayEffectLayers({
+  effectsEnabled,
+  fogActive,
+  frozenActive,
+  multiplierActive,
+  isFinished,
+}: {
+  effectsEnabled: boolean
+  fogActive: boolean
+  frozenActive: boolean
+  multiplierActive: boolean
+  isFinished: boolean
+}) {
+  if (!effectsEnabled) return null
+
+  return (
+    <>
+      {fogActive && (
+        <div className="tt-fx-layer tt-fx-fog-layer" aria-hidden="true">
+          <span className="tt-fog-cloud cloud-a" />
+          <span className="tt-fog-cloud cloud-b" />
+          <span className="tt-fog-cloud cloud-c" />
+        </div>
+      )}
+
+      {frozenActive && (
+        <div className="tt-fx-layer tt-fx-ice-layer" aria-hidden="true">
+          <span className="tt-ice-sheen" />
+          {SNOW_FLAKES.map((flake, idx) => (
+            <span
+              key={idx}
+              className="tt-snowflake"
+              style={{
+                left: flake.left,
+                animationDelay: flake.delay,
+                animationDuration: flake.duration,
+                fontSize: `${flake.size}px`,
+              }}
+            >
+              ❄
+            </span>
+          ))}
+        </div>
+      )}
+
+      {multiplierActive && (
+        <div className="tt-fx-layer tt-fx-mult-layer" aria-hidden="true">
+          <span className="tt-mult-aura" />
+          {SPARK_PARTICLES.map((spark, idx) => (
+            <span
+              key={idx}
+              className="tt-spark"
+              style={{
+                left: spark.left,
+                animationDelay: spark.delay,
+                animationDuration: spark.duration,
+                transform: `scale(${spark.scale})`,
+              }}
+            />
+          ))}
+        </div>
+      )}
+
+      {isFinished && (
+        <div className="tt-fx-layer tt-fx-win-layer" aria-hidden="true">
+          {CELEBRATION_SPARKS.map((sp, idx) => (
+            <span
+              key={idx}
+              className="tt-win-star"
+              style={{
+                left: sp.left,
+                animationDelay: sp.delay,
+                animationDuration: sp.duration,
+              }}
+            >
+              ✦
+            </span>
+          ))}
+        </div>
+      )}
+    </>
+  )
+}
+
+/**
+ * Banners compactos animados por cada opción/estado activo en el overlay.
+ */
+export function LiveOverlayEffectBanners({
+  mech,
+  timerStatus,
+  fogActive,
+  frozenActive,
+  revanchasCount = 0,
+  extraBadges,
+}: {
+  mech: EventMechanicsState
+  timerStatus: EventTimerState['status']
+  fogActive: boolean
+  frozenActive: boolean
+  revanchasCount?: number
+  extraBadges?: React.ReactNode
+}) {
+  const isFinished = timerStatus === 'finished'
+  const showAny =
+    fogActive ||
+    frozenActive ||
+    mech.multiplierActive ||
+    isFinished ||
+    timerStatus === 'paused' ||
+    revanchasCount > 0 ||
+    Boolean(extraBadges)
+
+  if (!showAny) return null
+
+  return (
+    <div className="tt-effect-banners">
+      {mech.multiplierActive && (
+        <div className="tt-effect-pill mult">
+          <Icon name="zap" size={13} />
+          <span>
+            x{mech.multiplierFactor} ACTIVO · {mech.multiplierSecondsLeft}s
+          </span>
+        </div>
+      )}
+      {fogActive && (
+        <div className="tt-effect-pill fog">
+          <Icon name="fog" size={13} />
+          <span>NIEBLA · PUNTOS OCULTOS</span>
+        </div>
+      )}
+      {frozenActive && (
+        <div className="tt-effect-pill freeze">
+          <Icon name="snow" size={13} />
+          <span>CONGELADOS · MARCADOR FIJO</span>
+        </div>
+      )}
+      {revanchasCount > 0 && (
+        <div className="tt-effect-pill rematch">
+          <Icon name="rotate" size={12} />
+          <span>REVANCHA #{revanchasCount}</span>
+        </div>
+      )}
+      {timerStatus === 'paused' && (
+        <div className="tt-effect-pill paused">
+          <Icon name="pause" size={12} />
+          <span>PAUSADO</span>
+        </div>
+      )}
+      {isFinished && (
+        <div className="tt-effect-pill finished">
+          <Icon name="trophy" size={13} />
+          <span>RONDA FINALIZADA</span>
+        </div>
+      )}
+      {extraBadges}
+    </div>
+  )
+}

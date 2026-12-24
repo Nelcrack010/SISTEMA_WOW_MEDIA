@@ -3,7 +3,7 @@
  * reportes y administración de WOWMEDIA LIVE.
  */
 
-export type Tab = 'En vivo' | 'Configuración' | 'Widgets OBS' | 'Reportes' | 'Usuario'
+export type Tab = 'En vivo' | 'Historial' | 'Configuración' | 'Widgets OBS' | 'Reportes' | 'Usuario'
 
 export type Role = 'administrador' | 'operador'
 
@@ -139,6 +139,14 @@ export type PotatoState = {
   championParticipantId: number | null
 }
 
+export type SessionParticipantBreakdown = {
+  id: number
+  name: string
+  user: string
+  score: number
+  wins: number
+}
+
 export type SessionReportRecord = {
   id: string
   dateLabel: string
@@ -147,8 +155,40 @@ export type SessionReportRecord = {
   durationLabel: string
   diamonds: number
   winner: string
-  status: 'Completada' | 'En curso'
+  status: 'Completada' | 'En curso' | 'Respaldo'
   unassignedCount: number
+  eventsCount?: number
+  reason?: string
+  participantBreakdown?: SessionParticipantBreakdown[]
+}
+
+export type CollectionHistoryKind =
+  | 'gift_tiktok'
+  | 'gift_manual'
+  | 'adjust_manual'
+  | 'tap_tap'
+  | 'assign_gift'
+  | 'round_finish'
+  | 'round_reset'
+  | 'backup_snapshot'
+
+export type CollectionHistoryEntry = {
+  id: string
+  timestamp: string
+  timeLabel: string
+  room: string
+  mode: EventName
+  round: number
+  kind: CollectionHistoryKind
+  participantId: number
+  participantName: string
+  participantUser: string
+  donorOrActor: string
+  detail: string
+  pointsDelta: number
+  resultingScore?: number
+  multiplierApplied?: number
+  externalId?: string
 }
 
 export type RoomInfo = {
@@ -185,6 +225,7 @@ export type WowmediaLiveState = {
   potato: PotatoState
   rankingCode: string
   sessions: SessionReportRecord[]
+  collectionHistory: CollectionHistoryEntry[]
 }
 
 export type DashboardUser = {

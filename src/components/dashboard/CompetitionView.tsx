@@ -1,6 +1,7 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { VsLiveOverlay } from '@/components/obs/VsLiveOverlay'
 import {
   computeGoalProgress,
   computeTopMvp,
@@ -188,6 +189,17 @@ export function CompetitionView({
   onPotatoAction: (action: 'next' | 'eliminate' | 'save' | 'reset' | 'setTurn', targetId?: number) => void
 }) {
   const [customGoalInput, setCustomGoalInput] = useState(String(state.goals.libreTarget))
+  const [showVsPreview, setShowVsPreview] = useState(false)
+  const [simulateTikTokView, setSimulateTikTokView] = useState(false)
+
+  useEffect(() => {
+    if (!showVsPreview) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowVsPreview(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [showVsPreview])
 
   const active = useMemo(() => state.participants.filter((p) => p.active), [state.participants])
   const sortedActive = useMemo(() => [...active].sort((a, b) => b.score - a.score), [active])
@@ -263,6 +275,11 @@ export function CompetitionView({
           <p>Widget, participantes, tiempo editable y puntajes sincronizados en tiempo real.</p>
         </div>
         <div className="heading-actions">
+          {mode === 'VS' && (
+            <Button icon="monitor" onClick={() => setShowVsPreview(true)}>
+              Vista previa TikTok
+            </Button>
+          )}
           <Button icon="users" onClick={onEditParticipants}>
             Editar participantes ({active.length})
           </Button>
@@ -948,6 +965,97 @@ export function CompetitionView({
           </details>
         </aside>
       </div>
+
+      {mode === 'VS' && showVsPreview && (
+        <div className="modal-backdrop" onMouseDown={() => setShowVsPreview(false)}>
+          <div
+            className="overlay-preview-modal is-wide"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Vista previa del overlay Versus para TikTok Studio"
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <div className="gift-picker-modal-head">
+              <div>
+                <span>OVERLAY TRANSPARENTE VS · {state.room}</span>
+                <h3>Vista previa Versus para TikTok Studio</h3>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setShowVsPreview(false)}
+                aria-label="Cerrar vista previa"
+              >
+                <Icon name="x" size={16} />
+              </button>
+            </div>
+
+            <div className="overlay-preview-toolbar">
+              <small className="widget-mvp-note">
+                MVP sala: {topMvp.donor} · {topMvp.points.toLocaleString('es-CO')} pts
+              </small>
+              <div className="overlay-preview-actions">
+                <button
+                  type="button"
+                  className={`mini-mech-btn mech-fog ${mech.fog ? 'enabled' : ''}`}
+                  disabled={!isActive}
+                  onClick={() => onToggleFog('VS')}
+                >
+                  <Icon name="fog" size={13} /> Niebla
+                </button>
+                <button
+                  type="button"
+                  className={`mini-mech-btn mech-freeze ${mech.frozen ? 'enabled' : ''}`}
+                  disabled={!isActive}
+                  onClick={() => onToggleFreeze('VS')}
+                >
+                  <Icon name="snow" size={13} /> Congelados
+                </button>
+                <Button
+                  tone={mech.multiplierActive ? 'primary' : 'default'}
+                  icon="zap"
+                  disabled={!isActive}
+                  onClick={() => onActivateMultiplier('VS')}
+                >
+                  {mech.multiplierActive
+                    ? `x${mech.multiplierFactor} (${mech.multiplierSecondsLeft}s)`
+                    : `x${mech.multiplierFactor}`}
+                </Button>
+                <Button
+                  icon="trophy"
+                  disabled={!isActive || !cfg.revanchaEnabled}
+                  onClick={onVsRematch}
+                >
+                  Revancha ({state.vs.revanchasCount})
+                </Button>
+                <button
+                  type="button"
+                  className={`btn btn-default ${simulateTikTokView ? 'is-tiktok' : ''}`}
+                  onClick={() => setSimulateTikTokView((v) => !v)}
+                >
+                  <Icon name="monitor" size={14} />
+                  {simulateTikTokView ? 'Modo operador' : 'Vista exacta TikTok'}
+                </button>
+              </div>
+            </div>
+
+            <div className="activation-vertical-preview-stage modal-stage">
+              <VsLiveOverlay
+                state={state}
+                operatorMode={!simulateTikTokView}
+                onSelectParticipant={
+                  isActive && !simulateTikTokView
+                    ? (p) => {
+                        setShowVsPreview(false)
+                        onAdjust(p)
+                      }
+                    : undefined
+                }
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </>
   )
 }

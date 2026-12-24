@@ -20,9 +20,11 @@ export function ObsLiveWidget({
   useEffect(() => {
     document.documentElement.classList.add('obs-transparent-mode')
     document.body.classList.add('obs-transparent-mode')
+    document.body.classList.remove('bg-white')
     return () => {
       document.documentElement.classList.remove('obs-transparent-mode')
       document.body.classList.remove('obs-transparent-mode')
+      document.body.classList.add('bg-white')
     }
   }, [])
 
@@ -54,7 +56,7 @@ export function ObsLiveWidget({
       } catch {
         // Ignorar errores momentáneos de red en OBS
       }
-    }, 1200)
+    }, 800)
 
     // Avanza localmente el reloj y multiplicador cada segundo entre sincronizaciones con SQLite
     const tickInterval = window.setInterval(() => {
@@ -99,7 +101,11 @@ export function ObsLiveWidget({
   }, [event])
 
   return (
-    <main className="obs-fullscreen-stage">
+    <main
+      className={`obs-fullscreen-stage ${
+        event === 'Activaciones' || event === 'VS' ? 'obs-stage-vertical' : ''
+      }`}
+    >
       <ObsWidgetRenderer event={event} state={state} isFullscreenObs />
     </main>
   )

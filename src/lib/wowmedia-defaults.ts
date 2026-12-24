@@ -1,4 +1,5 @@
 import type {
+  CollectionHistoryEntry,
   EventConfigItem,
   EventMechanicsState,
   EventName,
@@ -8,6 +9,7 @@ import type {
   ObsWidgetConfig,
   Participant,
   RoomInfo,
+  SessionParticipantBreakdown,
   SessionReportRecord,
   TeamId,
   WowmediaLiveState,
@@ -370,6 +372,26 @@ export function createInitialLiveState(): WowmediaLiveState {
 
   const participants = createInitialParticipants()
 
+  const initialHistory: CollectionHistoryEntry[] = INITIAL_GIFT_EVENTS.map((ev, idx) => {
+    const p = participants.find((item) => item.id === ev.participantId)
+    return {
+      id: `hist-seed-${ev.id}`,
+      timestamp: new Date(Date.now() - idx * 45000).toISOString(),
+      timeLabel: ev.time,
+      room: ev.room,
+      mode: 'Activaciones',
+      round: 1,
+      kind: 'gift_tiktok',
+      participantId: ev.participantId,
+      participantName: p?.name ?? 'Sin asignar',
+      participantUser: p?.user ?? '—',
+      donorOrActor: ev.donor,
+      detail: `Regalo ${ev.gift}`,
+      pointsDelta: ev.points,
+      resultingScore: p?.score,
+    }
+  })
+
   return {
     version: 1,
     updatedAt: new Date().toISOString(),
@@ -408,7 +430,53 @@ export function createInitialLiveState(): WowmediaLiveState {
     },
     rankingCode: 'WOW-2478',
     sessions: INITIAL_SESSIONS,
+    collectionHistory: initialHistory,
   }
+}
+
+/**
+ * Construye una entrada estandarizada de historial de recaudación y la antepone conservando un límite seguro.
+ */
+export function appendCollectionHistory(
+  current: CollectionHistoryEntry[] | undefined,
+  entry: Omit<CollectionHistoryEntry, 'id' | 'timestamp' | 'timeLabel'> & {
+    id?: string
+    timestamp?: string
+    timeLabel?: string
+  },
+  limit = 1000,
+): CollectionHistoryEntry[] {
+  const now = new Date()
+  const timeLabel =
+    entry.timeLabel ??
+    [now.getHours(), now.getMinutes(), now.getSeconds()]
+      .map((n) => String(n).padStart(2, '0'))
+      .join(':')
+
+  const nextItem: CollectionHistoryEntry = {
+    ...entry,
+    id: entry.id ?? `hist-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    timestamp: entry.timestamp ?? now.toISOString(),
+    timeLabel,
+  }
+
+  return [nextItem, ...(current ?? [])].slice(0, limit)
+}
+
+/**
+ * Genera el desglose de recaudación por participante activo para guardar cortes o finales de ronda.
+ */
+export function buildParticipantBreakdown(participants: Participant[]): SessionParticipantBreakdown[] {
+  return participants
+    .filter((p) => p.active || p.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .map((p) => ({
+      id: p.id,
+      name: p.name,
+      user: p.user,
+      score: p.score,
+      wins: p.wins,
+    }))
 }
 
 /**
@@ -472,15 +540,15 @@ export function computeVsMetrics(leftScore: number, rightScore: number) {
 }
 
 /**
- * Calcula el donador TOP MVP real a partir del registro de regalos.
+ * Calcula el donador con mayor aporte acumulado dentro de un conjunto de regalos.
  */
-export function computeTopMvp(giftEvents: GiftEvent[]): { donor: string; points: number } {
-  if (giftEvents.length === 0) return { donor: 'Sin donaciones', points: 0 }
+function findTopDonor(events: GiftEvent[]): { donor: string; points: number } | null {
+  if (events.length === 0) return null
   const totals = new Map<string, number>()
-  for (const ev of giftEvents) {
+  for (const ev of events) {
     totals.set(ev.donor, (totals.get(ev.donor) ?? 0) + ev.points)
   }
-  let topDonor = giftEvents[0].donor
+  let topDonor = events[0].donor
   let topPoints = 0
   for (const [donor, points] of totals.entries()) {
     if (points > topPoints) {
@@ -489,6 +557,63 @@ export function computeTopMvp(giftEvents: GiftEvent[]): { donor: string; points:
     }
   }
   return { donor: topDonor, points: topPoints }
+}
+
+/**
+ * Calcula el donador TOP MVP real a partir del registro de regalos.
+ */
+export function computeTopMvp(giftEvents: GiftEvent[]): { donor: string; points: number } {
+  return findTopDonor(giftEvents) ?? { donor: 'Sin donaciones', points: 0 }
+}
+
+/**
+ * Calcula el donador principal (Top MVP) para un participante específico dentro de una sala.
+ */
+export function computeParticipantTopMvp(
+  giftEvents: GiftEvent[],
+  participantId: number,
+): { donor: string; points: number } | null {
+  const playerEvents = giftEvents.filter((ev) => ev.participantId === participantId && ev.points > 0)
+  return findTopDonor(playerEvents)
+}
+
+const SIMULATED_DONORS = [
+  '@soyluis_27',
+  '@marcela.g',
+  '@elparce88',
+  '@daniela_mx',
+  '@carlos.pro',
+  '@sofia.tiktok',
+  '@mateo99_live',
+  '@kathe.vip',
+  '@julian_stream',
+  '@valen.club',
+]
+
+/**
+ * Selecciona aleatoriamente un regalo ponderado y un donador para simular envíos de TikTok Live.
+ */
+export function pickSimulatedGiftSample(catalog: GiftCatalogItem[]): {
+  gift: GiftCatalogItem
+  donor: string
+} {
+  const fallback: GiftCatalogItem = { id: 1, name: 'Rosa', points: 100, category: 'Básico' }
+  if (catalog.length === 0) {
+    return { gift: fallback, donor: SIMULATED_DONORS[0] }
+  }
+
+  // Dar mayor probabilidad a regalos básicos/medios y ocasionalmente premios grandes
+  const weightedPool: GiftCatalogItem[] = []
+  for (const item of catalog) {
+    const weight = item.category === 'Básico' ? 5 : item.category === 'Medio' ? 3 : 1
+    for (let i = 0; i < weight; i++) {
+      weightedPool.push(item)
+    }
+  }
+
+  const gift = weightedPool[Math.floor(Math.random() * weightedPool.length)] ?? catalog[0]
+  const donor = SIMULATED_DONORS[Math.floor(Math.random() * SIMULATED_DONORS.length)]
+  return { gift, donor }
 }
 
 /**

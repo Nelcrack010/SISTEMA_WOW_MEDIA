@@ -13,6 +13,7 @@ import fs from 'fs'
 import http from 'http'
 import os from 'os'
 import path from 'path'
+import { appendCollectionHistory } from '@/lib/wowmedia-defaults'
 import { syncActiveRoomParticipants, updateLiveState } from '@/lib/wowmedia-store'
 import type { WowmediaLiveState, GiftCatalogItem } from '@/types/wowmedia'
 
@@ -521,6 +522,29 @@ async function applyGiftToState(
 
       const nextEventId = Math.max(0, ...state.giftEvents.map((g) => g.id)) + 1
       const externalId = `tk-${Date.now()}-${++giftExternalSeq}`
+      const giftLabel = catalogItem?.name ?? event.giftName
+      const updatedTarget = participant
+        ? nextParticipants.find((p) => p.id === participant.id)
+        : undefined
+      const currentRound = state.timers[state.activeEvent]?.round ?? 1
+
+      const nextHistory = appendCollectionHistory(state.collectionHistory, {
+        id: `hist-${externalId}`,
+        timeLabel: timeStr,
+        room: state.room,
+        mode: state.activeEvent,
+        round: currentRound,
+        kind: 'gift_tiktok',
+        participantId: participant?.id ?? 0,
+        participantName: updatedTarget?.name ?? 'Sin asignar',
+        participantUser: updatedTarget?.user ?? '—',
+        donorOrActor: donorHandle,
+        detail: `Regalo ${giftLabel}${event.repeatCount > 1 ? ` x${event.repeatCount}` : ''}`,
+        pointsDelta: effectivePoints,
+        resultingScore: updatedTarget?.score,
+        multiplierApplied: activeMech.multiplierActive ? activeMech.multiplierFactor : undefined,
+        externalId,
+      })
 
       return {
         ...state,
@@ -530,7 +554,7 @@ async function applyGiftToState(
           {
             id: nextEventId,
             donor: donorHandle,
-            gift: catalogItem?.name ?? event.giftName,
+            gift: giftLabel,
             points: effectivePoints,
             time: timeStr,
             participantId: participant?.id ?? 0,
@@ -540,6 +564,7 @@ async function applyGiftToState(
           },
           ...state.giftEvents.slice(0, 199),
         ],
+        collectionHistory: nextHistory,
         mechanics: {
           ...state.mechanics,
           [state.activeEvent]: {
@@ -583,8 +608,24 @@ async function applyLikeToState(
             }
           : p,
       )
+      const updatedTarget = nextParticipants.find((p) => p.id === participant.id)
+      const currentRound = state.timers[state.activeEvent]?.round ?? 1
 
-      return { ...state, participants: nextParticipants }
+      const nextHistory = appendCollectionHistory(state.collectionHistory, {
+        room: state.room,
+        mode: state.activeEvent,
+        round: currentRound,
+        kind: 'tap_tap',
+        participantId: participant.id,
+        participantName: participant.name,
+        participantUser: participant.user,
+        donorOrActor: donorHandle,
+        detail: `Tap-Tap (${likeCount} likes)`,
+        pointsDelta: pointsEarned,
+        resultingScore: updatedTarget?.score,
+      })
+
+      return { ...state, participants: nextParticipants, collectionHistory: nextHistory }
     })
   } catch (err) {
     console.error('[TikTok connector] Error aplicando likes al estado:', err)

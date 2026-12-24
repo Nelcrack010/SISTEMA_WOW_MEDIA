@@ -5,9 +5,12 @@ import { useRouter } from 'next/navigation'
 import { logoutAction } from '@/app/(frontend)/actions'
 import {
   EVENT_NAMES,
+  appendCollectionHistory,
+  buildParticipantBreakdown,
   createInitialLiveState,
   createInitialRooms,
   formatClock,
+  pickSimulatedGiftSample,
 } from '@/lib/wowmedia-defaults'
 import type {
   DashboardUser,
@@ -36,6 +39,7 @@ import {
   RoomManagerDrawer,
 } from './dashboard/Drawers'
 import { ReportsView } from './dashboard/ReportsView'
+import { HistoryView } from './dashboard/HistoryView'
 import { UserView } from './dashboard/UserView'
 import { WidgetsView } from './dashboard/WidgetsView'
 import { TikTokConnector } from './dashboard/TikTokConnector'
@@ -43,6 +47,7 @@ import { Button, Icon, normalizeGiftKey, type IconName } from './dashboard/ui'
 
 const TABS: { name: Tab; icon: IconName }[] = [
   { name: 'En vivo', icon: 'live' },
+  { name: 'Historial', icon: 'history' },
   { name: 'Configuración', icon: 'settings' },
   { name: 'Widgets OBS', icon: 'monitor' },
   { name: 'Reportes', icon: 'report' },
@@ -90,6 +95,17 @@ export default function WowmediaDashboard({
   const [flashParticipantId, setFlashParticipantId] = useState<number | null>(null)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
   const [syncStatus, setSyncStatus] = useState<'saved' | 'saving' | 'error'>('saved')
+  const [simConfig, setSimConfig] = useState<{
+    active: boolean
+    speed: 'normal' | 'fast'
+    mode: 'direct' | 'mixed'
+    sentCount: number
+  }>({
+    active: false,
+    speed: 'normal',
+    mode: 'mixed',
+    sentCount: 0,
+  })
 
   function syncRoomMembers(
     roomsList: RoomInfo[] | undefined,
@@ -155,6 +171,7 @@ export default function WowmediaDashboard({
   const lastBgCheckpointRef = useRef(Date.now())
   const skipNextPutRef = useRef(false)
   const channelRef = useRef<BroadcastChannel | null>(null)
+  const burstTimersRef = useRef<number[]>([])
 
   sessionSecondsRef.current = sessionSeconds
   stateRef.current = state
@@ -331,7 +348,9 @@ export default function WowmediaDashboard({
           setState((prev) => ({
             ...prev,
             version: saved.version,
+            updatedAt: saved.updatedAt,
             giftEvents: saved.giftEvents,
+            collectionHistory: saved.collectionHistory ?? prev.collectionHistory,
             totalEventsCount: Math.max(prev.totalEventsCount, saved.totalEventsCount),
             participants: saved.participants,
             rooms: saved.rooms ?? prev.rooms,
@@ -389,7 +408,8 @@ export default function WowmediaDashboard({
     }
 
     const fingerprint = buildSyncFingerprint(stateToPersist)
-    const coreChanged = fingerprint !== lastSavedJson.current || forceImmediateSaveRef.current
+    const wasImmediate = forceImmediateSaveRef.current
+    const coreChanged = fingerprint !== lastSavedJson.current || wasImmediate
 
     if (!coreChanged) {
       // Guardar silenciosamente el progreso de reloj activo cada 5 segundos para OBS externo
@@ -409,12 +429,47 @@ export default function WowmediaDashboard({
     }
 
     forceImmediateSaveRef.current = false
-    scheduleCoreSave(450)
+    scheduleCoreSave(wasImmediate ? 50 : 450)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state])
 
+  // Guardar respaldo inmediato si se cierra la pestaña o se apaga el equipo
   useEffect(() => {
+    const flushEmergencySave = () => {
+      const snapshot: WowmediaLiveState = {
+        ...stateRef.current,
+        version: clientVersionRef.current,
+        sessionSeconds: sessionSecondsRef.current,
+        rooms: syncRoomMembers(
+          stateRef.current.rooms,
+          stateRef.current.room,
+          stateRef.current.participants,
+        ),
+      }
+      try {
+        void fetch('/api/wowmedia/state', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ state: snapshot }),
+          keepalive: true,
+        })
+      } catch {
+        // Ignorar errores al cerrar la pestaña
+      }
+    }
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushEmergencySave()
+      }
+    }
+
+    window.addEventListener('pagehide', flushEmergencySave)
+    document.addEventListener('visibilitychange', onVisibility)
+
     return () => {
+      window.removeEventListener('pagehide', flushEmergencySave)
+      document.removeEventListener('visibilitychange', onVisibility)
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current)
       }
@@ -448,8 +503,10 @@ export default function WowmediaDashboard({
           const nextMerged: WowmediaLiveState = {
             ...prev,
             version: remote.version,
+            updatedAt: remote.updatedAt,
             room: remote.room || prev.room,
             giftEvents: remote.giftEvents,
+            collectionHistory: remote.collectionHistory ?? prev.collectionHistory,
             totalEventsCount: Math.max(prev.totalEventsCount, remote.totalEventsCount),
             participants: remote.participants,
             rooms: remote.rooms ?? prev.rooms,
@@ -558,14 +615,16 @@ export default function WowmediaDashboard({
   }
 
   function handleQuickAdjust(participantId: number, delta: number, sourceEvent?: EventName) {
+    forceImmediateSaveRef.current = true
     setState((prev) => {
       const target = prev.participants.find((p) => p.id === participantId)
       if (!target) return prev
       const eventKey = sourceEvent ?? prev.activeEvent
       const mech = prev.mechanics[eventKey]
       const appliedDelta = delta > 0 && mech.multiplierActive ? delta * mech.multiplierFactor : delta
+      const nextScore = Math.max(0, target.score + appliedDelta)
       const nextParticipants = prev.participants.map((p) =>
-        p.id === participantId ? { ...p, score: Math.max(0, p.score + appliedDelta) } : p,
+        p.id === participantId ? { ...p, score: nextScore } : p,
       )
       const isPotatoCurrent =
         prev.activeEvent === 'Papa Quemada' && prev.potato.currentTurnParticipantId === participantId
@@ -573,9 +632,24 @@ export default function WowmediaDashboard({
         ? Math.max(0, prev.potato.turnScore + appliedDelta)
         : prev.potato.turnScore
       const updated = checkAndAdvanceGoalLevel(prev, nextParticipants)
+      const nextHistory = appendCollectionHistory(prev.collectionHistory, {
+        room: prev.room,
+        mode: eventKey,
+        round: prev.timers[eventKey]?.round ?? 1,
+        kind: 'adjust_manual',
+        participantId: target.id,
+        participantName: target.name,
+        participantUser: target.user,
+        donorOrActor: user.name || 'Operador',
+        detail: appliedDelta >= 0 ? 'Suma rápida en vivo' : 'Descuento rápido en vivo',
+        pointsDelta: appliedDelta,
+        resultingScore: nextScore,
+        multiplierApplied: delta > 0 && mech.multiplierActive ? mech.multiplierFactor : undefined,
+      })
       return {
         ...updated,
         totalEventsCount: prev.totalEventsCount + 1,
+        collectionHistory: nextHistory,
         potato: { ...updated.potato, turnScore: nextTurnScore },
       }
     })
@@ -583,6 +657,7 @@ export default function WowmediaDashboard({
   }
 
   function handleResetActivationsRound() {
+    forceImmediateSaveRef.current = true
     setState((prev) => {
       const activePlayers = prev.participants
         .filter((p) => p.active)
@@ -591,9 +666,14 @@ export default function WowmediaDashboard({
       const topWinner = activePlayers[0]?.name ?? 'Sin ganadora'
       const cfgDur = prev.configs.Activaciones.durationSeconds
       const currTimer = prev.timers.Activaciones
+      const breakdown = buildParticipantBreakdown(prev.participants)
+      const nowLabel = new Date().toLocaleTimeString('es-CO', {
+        hour: '2-digit',
+        minute: '2-digit',
+      })
       const newSession = {
         id: `ses-${Date.now()}`,
-        dateLabel: 'Hoy, reinicio activación',
+        dateLabel: `Hoy ${nowLabel} · Ronda ${currTimer.round}`,
         room: prev.room,
         mode: 'Activaciones' as const,
         durationLabel: formatClock(Math.max(1, cfgDur - currTimer.remainingSeconds), true),
@@ -603,13 +683,31 @@ export default function WowmediaDashboard({
         unassignedCount: prev.giftEvents.filter(
           (g) => g.participantId === 0 && g.room.toLowerCase() === prev.room.toLowerCase(),
         ).length,
+        eventsCount: prev.totalEventsCount,
+        reason: `Reinicio a Ronda ${currTimer.round + 1}`,
+        participantBreakdown: breakdown,
       }
+
+      const nextHistory = appendCollectionHistory(prev.collectionHistory, {
+        room: prev.room,
+        mode: 'Activaciones',
+        round: currTimer.round,
+        kind: 'round_reset',
+        participantId: activePlayers[0]?.id ?? 0,
+        participantName: topWinner,
+        participantUser: activePlayers[0]?.user ?? '—',
+        donorOrActor: user.name || 'Operador',
+        detail: `Cierre de Ronda ${currTimer.round} (${totalDiamonds.toLocaleString('es-CO')} pts) e inicio de Ronda ${currTimer.round + 1}`,
+        pointsDelta: 0,
+        resultingScore: totalDiamonds,
+      })
 
       const resetParticipants = prev.participants.map((p) => ({ ...p, score: 0 }))
       return {
         ...prev,
         participants: resetParticipants,
         rooms: syncRoomMembers(prev.rooms, prev.room, resetParticipants),
+        collectionHistory: nextHistory,
         timers: {
           ...prev.timers,
           Activaciones: {
@@ -630,17 +728,76 @@ export default function WowmediaDashboard({
             multiplierGiftProgress: 0,
           },
         },
-        sessions: totalDiamonds > 0 ? [newSession, ...prev.sessions.slice(0, 19)] : prev.sessions,
+        sessions: totalDiamonds > 0 ? [newSession, ...prev.sessions.slice(0, 39)] : prev.sessions,
       }
     })
-    showToast('Nueva ronda de Activaciones lista. Puntajes en 0 y resumen guardado en Reportes.')
+    showToast('Nueva ronda de Activaciones lista. Desglose guardado en Historial y Reportes.')
+  }
+
+  function handleCreateBackupSnapshot(reason: string) {
+    forceImmediateSaveRef.current = true
+    setState((prev) => {
+      const ev = prev.activeEvent
+      const currTimer = prev.timers[ev]
+      const cfgDur = prev.configs[ev].durationSeconds
+      const activePlayers = prev.participants
+        .filter((p) => p.active)
+        .sort((a, b) => b.score - a.score)
+      const totalDiamonds = activePlayers.reduce((sum, p) => sum + p.score, 0)
+      const topWinner = activePlayers[0]?.name ?? 'Sin líder'
+      const breakdown = buildParticipantBreakdown(prev.participants)
+      const nowLabel = new Date().toLocaleTimeString('es-CO', {
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+
+      const snapshotSession = {
+        id: `ses-bak-${Date.now()}`,
+        dateLabel: `Hoy ${nowLabel} · Respaldo`,
+        room: prev.room,
+        mode: ev,
+        durationLabel: formatClock(Math.max(1, cfgDur - currTimer.remainingSeconds), true),
+        diamonds: totalDiamonds,
+        winner: topWinner,
+        status: 'Respaldo' as const,
+        unassignedCount: prev.giftEvents.filter(
+          (g) => g.participantId === 0 && g.room.toLowerCase() === prev.room.toLowerCase(),
+        ).length,
+        eventsCount: prev.totalEventsCount,
+        reason,
+        participantBreakdown: breakdown,
+      }
+
+      const nextHistory = appendCollectionHistory(prev.collectionHistory, {
+        room: prev.room,
+        mode: ev,
+        round: currTimer.round,
+        kind: 'backup_snapshot',
+        participantId: activePlayers[0]?.id ?? 0,
+        participantName: topWinner,
+        participantUser: activePlayers[0]?.user ?? '—',
+        donorOrActor: user.name || 'Operador',
+        detail: `${reason} · Total guardado: ${totalDiamonds.toLocaleString('es-CO')} pts`,
+        pointsDelta: 0,
+        resultingScore: totalDiamonds,
+      })
+
+      return {
+        ...prev,
+        collectionHistory: nextHistory,
+        sessions: [snapshotSession, ...prev.sessions.slice(0, 39)],
+      }
+    })
+    showToast('Corte de respaldo guardado en SQLite. Puedes verlo en Historial.')
   }
 
   function handleAutoAssignRoomGifts() {
     let matchedCount = 0
+    forceImmediateSaveRef.current = true
     setState((prev) => {
       const activePlayers = prev.participants.filter((p) => p.active)
       const bonusById = new Map<number, { points: number; gift: string; iconUrl?: string }>()
+      const matchedItems: Array<{ donor: string; gift: string; points: number; matchId: number; matchName: string; matchUser: string }> = []
 
       const nextEvents = prev.giftEvents.map((e) => {
         if (e.participantId !== 0) return e
@@ -659,6 +816,14 @@ export default function WowmediaDashboard({
           gift: e.gift,
           iconUrl: catalogIcon ?? prevBonus.iconUrl,
         })
+        matchedItems.push({
+          donor: e.donor,
+          gift: e.gift,
+          points: e.points,
+          matchId: match.id,
+          matchName: match.name,
+          matchUser: match.user,
+        })
         return { ...e, participantId: match.id }
       })
 
@@ -675,11 +840,30 @@ export default function WowmediaDashboard({
         }
       })
 
+      let nextHistory = prev.collectionHistory
+      for (const m of matchedItems) {
+        const afterScore = nextParticipants.find((p) => p.id === m.matchId)?.score
+        nextHistory = appendCollectionHistory(nextHistory, {
+          room: prev.room,
+          mode: prev.activeEvent,
+          round: prev.timers[prev.activeEvent]?.round ?? 1,
+          kind: 'assign_gift',
+          participantId: m.matchId,
+          participantName: m.matchName,
+          participantUser: m.matchUser,
+          donorOrActor: m.donor,
+          detail: `Auto-asignación regalo ${m.gift}`,
+          pointsDelta: m.points,
+          resultingScore: afterScore,
+        })
+      }
+
       const activeMech = prev.mechanics[prev.activeEvent]
       const updated = checkAndAdvanceGoalLevel(prev, nextParticipants)
       return {
         ...updated,
         giftEvents: nextEvents,
+        collectionHistory: nextHistory,
         mechanics: {
           ...prev.mechanics,
           [prev.activeEvent]: {
@@ -697,11 +881,14 @@ export default function WowmediaDashboard({
     )
   }
 
-  function handleAdjustParticipantScore(delta: number, _reason: string) {
+  function handleAdjustParticipantScore(delta: number, reason: string) {
     if (!adjusting) return
     const targetId = adjusting.id
+    forceImmediateSaveRef.current = true
 
     setState((prev) => {
+      const target = prev.participants.find((p) => p.id === targetId)
+      const nextScore = Math.max(0, (target?.score ?? 0) + delta)
       const nextParticipants = prev.participants.map((p) =>
         p.id === targetId ? { ...p, score: Math.max(0, p.score + delta) } : p,
       )
@@ -712,9 +899,24 @@ export default function WowmediaDashboard({
         : prev.potato.turnScore
 
       const updated = checkAndAdvanceGoalLevel(prev, nextParticipants)
+      const nextHistory = appendCollectionHistory(prev.collectionHistory, {
+        room: prev.room,
+        mode: prev.activeEvent,
+        round: prev.timers[prev.activeEvent]?.round ?? 1,
+        kind: 'adjust_manual',
+        participantId: targetId,
+        participantName: target?.name ?? adjusting.name,
+        participantUser: target?.user ?? adjusting.user,
+        donorOrActor: user.name || 'Operador',
+        detail: reason || 'Ajuste manual en vivo',
+        pointsDelta: delta,
+        resultingScore: nextScore,
+      })
+
       return {
         ...updated,
         totalEventsCount: prev.totalEventsCount + 1,
+        collectionHistory: nextHistory,
         potato: {
           ...updated.potato,
           turnScore: nextTurnScore,
@@ -1180,6 +1382,7 @@ export default function WowmediaDashboard({
   }
 
   function handleAssignGift(eventId: number, nextParticipantId: number) {
+    forceImmediateSaveRef.current = true
     setState((prev) => {
       const currentEvent = prev.giftEvents.find((e) => e.id === eventId)
       if (!currentEvent || currentEvent.participantId === nextParticipantId) return prev
@@ -1209,6 +1412,25 @@ export default function WowmediaDashboard({
         e.id === eventId ? { ...e, participantId: nextParticipantId } : e,
       )
 
+      const targetPerson = nextParticipants.find((p) => p.id === nextParticipantId)
+      const prevPerson = nextParticipants.find((p) => p.id === currentEvent.participantId)
+      const nextHistory = appendCollectionHistory(prev.collectionHistory, {
+        room: currentEvent.room || prev.room,
+        mode: prev.activeEvent,
+        round: prev.timers[prev.activeEvent]?.round ?? 1,
+        kind: 'assign_gift',
+        participantId: nextParticipantId,
+        participantName: targetPerson?.name ?? 'Sin asignar',
+        participantUser: targetPerson?.user ?? '—',
+        donorOrActor: currentEvent.donor,
+        detail:
+          nextParticipantId > 0
+            ? `Asignación de regalo ${currentEvent.gift}${prevPerson ? ` (antes: ${prevPerson.name})` : ''}`
+            : `Regalo ${currentEvent.gift} marcado sin asignar`,
+        pointsDelta: nextParticipantId > 0 ? exactPoints : -exactPoints,
+        resultingScore: targetPerson?.score,
+      })
+
       const activeMech = prev.mechanics[prev.activeEvent]
       const wasUnassigned = currentEvent.participantId === 0
       const nowUnassigned = nextParticipantId === 0
@@ -1218,6 +1440,7 @@ export default function WowmediaDashboard({
       return {
         ...updated,
         giftEvents: nextEvents,
+        collectionHistory: nextHistory,
         mechanics: {
           ...prev.mechanics,
           [prev.activeEvent]: {
@@ -1230,63 +1453,273 @@ export default function WowmediaDashboard({
     if (nextParticipantId > 0) triggerFlash(nextParticipantId)
   }
 
+  function applyGiftRegistration(
+    prev: WowmediaLiveState,
+    payload: {
+      donor: string
+      giftItem: GiftCatalogItem
+      participantId: number
+      detailNote: string
+      source: 'manual' | 'tiktok'
+    },
+  ): WowmediaLiveState {
+    const now = new Date()
+    const timeStr = [now.getHours(), now.getMinutes(), now.getSeconds()]
+      .map((n) => String(n).padStart(2, '0'))
+      .join(':')
+
+    const nextEventId = Math.max(0, ...prev.giftEvents.map((g) => g.id)) + 1
+    const mech = prev.mechanics[prev.activeEvent]
+    const effectivePoints = mech.multiplierActive
+      ? payload.giftItem.points * mech.multiplierFactor
+      : payload.giftItem.points
+
+    const nextParticipants =
+      payload.participantId > 0
+        ? prev.participants.map((p) =>
+            p.id === payload.participantId
+              ? {
+                  ...p,
+                  score: p.score + effectivePoints,
+                  gift: payload.giftItem.name,
+                  giftIconUrl: payload.giftItem.iconUrl ?? p.giftIconUrl,
+                }
+              : p,
+          )
+        : prev.participants
+
+    const targetPerson = nextParticipants.find((p) => p.id === payload.participantId)
+    const updated = checkAndAdvanceGoalLevel(prev, nextParticipants)
+    const nextHistory = appendCollectionHistory(prev.collectionHistory, {
+      timeLabel: timeStr,
+      room: prev.room,
+      mode: prev.activeEvent,
+      round: prev.timers[prev.activeEvent]?.round ?? 1,
+      kind: payload.source === 'tiktok' ? 'gift_tiktok' : 'gift_manual',
+      participantId: payload.participantId,
+      participantName: targetPerson?.name ?? 'Sin asignar',
+      participantUser: targetPerson?.user ?? '—',
+      donorOrActor: payload.donor,
+      detail: `${payload.giftItem.name} (${payload.detailNote})`,
+      pointsDelta: effectivePoints,
+      resultingScore: targetPerson?.score,
+      multiplierApplied: mech.multiplierActive ? mech.multiplierFactor : undefined,
+    })
+
+    return {
+      ...updated,
+      totalEventsCount: prev.totalEventsCount + 1,
+      collectionHistory: nextHistory,
+      giftEvents: [
+        {
+          id: nextEventId,
+          donor: payload.donor,
+          gift: payload.giftItem.name,
+          points: effectivePoints,
+          time: timeStr,
+          participantId: payload.participantId,
+          room: prev.room,
+          source: payload.source,
+        },
+        ...prev.giftEvents.slice(0, 199),
+      ],
+      mechanics: {
+        ...prev.mechanics,
+        [prev.activeEvent]: {
+          ...mech,
+          multiplierGiftProgress: mech.multiplierGiftProgress + 1,
+        },
+      },
+      potato:
+        prev.activeEvent === 'Papa Quemada' &&
+        payload.participantId === prev.potato.currentTurnParticipantId
+          ? { ...prev.potato, turnScore: prev.potato.turnScore + effectivePoints }
+          : prev.potato,
+    }
+  }
+
   function handleCreateGiftEvent(payload: { donor: string; giftId: number; participantId: number }) {
+    forceImmediateSaveRef.current = true
     setState((prev) => {
       const giftItem = prev.giftCatalog.find((g) => g.id === payload.giftId) ?? prev.giftCatalog[0]
       if (!giftItem) return prev
+      return applyGiftRegistration(prev, {
+        donor: payload.donor,
+        giftItem,
+        participantId: payload.participantId,
+        detailNote: 'registro manual',
+        source: 'manual',
+      })
+    })
+    if (payload.participantId > 0) triggerFlash(payload.participantId)
+  }
 
-      const now = new Date()
-      const timeStr = [now.getHours(), now.getMinutes(), now.getSeconds()]
-        .map((n) => String(n).padStart(2, '0'))
-        .join(':')
+  function dispatchSimulatedGift(mode: 'direct' | 'mixed') {
+    let flashedId = 0
+    forceImmediateSaveRef.current = true
+    setState((prev) => {
+      const activePlayers = prev.participants.filter((p) => p.active)
+      const { gift, donor } = pickSimulatedGiftSample(prev.giftCatalog)
+      const leaveUnassigned =
+        activePlayers.length === 0 || (mode === 'mixed' && Math.random() < 0.2)
+      const chosenParticipant = leaveUnassigned
+        ? null
+        : activePlayers[Math.floor(Math.random() * activePlayers.length)]
+      const targetId = chosenParticipant?.id ?? 0
+      flashedId = targetId
 
-      const nextEventId = Math.max(0, ...prev.giftEvents.map((g) => g.id)) + 1
-      const mech = prev.mechanics[prev.activeEvent]
-      const effectivePoints = mech.multiplierActive
-        ? giftItem.points * mech.multiplierFactor
-        : giftItem.points
+      return applyGiftRegistration(prev, {
+        donor,
+        giftItem: gift,
+        participantId: targetId,
+        detailNote: 'simulación en vivo',
+        source: 'tiktok',
+      })
+    })
+    setSimConfig((prev) => ({ ...prev, sentCount: prev.sentCount + 1 }))
+    if (flashedId > 0) triggerFlash(flashedId)
+  }
 
-      const nextParticipants =
-        payload.participantId > 0
-          ? prev.participants.map((p) =>
-              p.id === payload.participantId
-                ? { ...p, score: p.score + effectivePoints, gift: giftItem.name }
-                : p,
-            )
-          : prev.participants
+  function handleStartSimulation(
+    speed: 'normal' | 'fast',
+    mode: 'direct' | 'mixed',
+    autoStartTimer = true,
+  ) {
+    forceImmediateSaveRef.current = true
+    setState((prev) => {
+      const currTimer = prev.timers.Activaciones
+      const cfgDur = prev.configs.Activaciones.durationSeconds
+      return {
+        ...prev,
+        activeEvent: 'Activaciones',
+        selectedEvent: 'Activaciones',
+        timers: autoStartTimer
+          ? {
+              ...prev.timers,
+              Activaciones: {
+                ...currTimer,
+                status: 'running',
+                remainingSeconds: currTimer.remainingSeconds === 0 ? cfgDur : currTimer.remainingSeconds,
+              },
+            }
+          : prev.timers,
+      }
+    })
+    setSimConfig({ active: true, speed, mode, sentCount: 0 })
+    dispatchSimulatedGift(mode)
+    showToast('Simulación en tiempo real iniciada en Activaciones.')
+  }
 
+  function clearBurstTimers() {
+    for (const tid of burstTimersRef.current) {
+      window.clearTimeout(tid)
+    }
+    burstTimersRef.current = []
+  }
+
+  function handleStopSimulation() {
+    clearBurstTimers()
+    setSimConfig((prev) => {
+      if (prev.active) {
+        showToast(`Simulación detenida (${prev.sentCount} envíos de prueba registrados).`)
+      }
+      return { ...prev, active: false }
+    })
+  }
+
+  function handleSimulateBurst(count: number, mode: 'direct' | 'mixed') {
+    forceImmediateSaveRef.current = true
+    setState((prev) => {
+      const currTimer = prev.timers.Activaciones
+      const cfgDur = prev.configs.Activaciones.durationSeconds
+      return {
+        ...prev,
+        activeEvent: 'Activaciones',
+        selectedEvent: 'Activaciones',
+        timers:
+          currTimer.status === 'idle'
+            ? {
+                ...prev.timers,
+                Activaciones: {
+                  ...currTimer,
+                  status: 'running',
+                  remainingSeconds: currTimer.remainingSeconds === 0 ? cfgDur : currTimer.remainingSeconds,
+                },
+              }
+            : prev.timers,
+      }
+    })
+
+    clearBurstTimers()
+    // Escalonar cada envío para simular llegada real en el overlay y tabla
+    for (let i = 0; i < count; i++) {
+      const tid = window.setTimeout(() => {
+        dispatchSimulatedGift(mode)
+      }, i * 280)
+      burstTimersRef.current.push(tid)
+    }
+    showToast(`Enviando ráfaga de ${count} regalos en tiempo real…`)
+  }
+
+  function handleSimulateTapTap() {
+    let flashedId = 0
+    forceImmediateSaveRef.current = true
+    setState((prev) => {
+      const activePlayers = prev.participants.filter((p) => p.active)
+      if (activePlayers.length === 0) return prev
+      const target = activePlayers[Math.floor(Math.random() * activePlayers.length)]
+      const cfg = prev.configs.Activaciones
+      const likesSimulated = Math.max(100, cfg.tapTapLikesPerPoint * 3)
+      const pts = Math.max(
+        10,
+        Math.floor(likesSimulated / Math.max(1, cfg.tapTapLikesPerPoint)) * cfg.tapTapPointsValue,
+      )
+      const mech = prev.mechanics.Activaciones
+      const appliedPts = mech.multiplierActive ? pts * mech.multiplierFactor : pts
+      const nextScore = target.score + appliedPts
+      flashedId = target.id
+
+      const nextParticipants = prev.participants.map((p) =>
+        p.id === target.id ? { ...p, score: nextScore } : p,
+      )
       const updated = checkAndAdvanceGoalLevel(prev, nextParticipants)
+      const nextHistory = appendCollectionHistory(prev.collectionHistory, {
+        room: prev.room,
+        mode: 'Activaciones',
+        round: prev.timers.Activaciones.round,
+        kind: 'tap_tap',
+        participantId: target.id,
+        participantName: target.name,
+        participantUser: target.user,
+        donorOrActor: '@likes_audiencia',
+        detail: `Tap-Tap simulado (${likesSimulated} likes)`,
+        pointsDelta: appliedPts,
+        resultingScore: nextScore,
+        multiplierApplied: mech.multiplierActive ? mech.multiplierFactor : undefined,
+      })
 
       return {
         ...updated,
         totalEventsCount: prev.totalEventsCount + 1,
-        giftEvents: [
-          {
-            id: nextEventId,
-            donor: payload.donor,
-            gift: giftItem.name,
-            points: effectivePoints,
-            time: timeStr,
-            participantId: payload.participantId,
-            room: prev.room,
-          },
-          ...prev.giftEvents,
-        ],
-        mechanics: {
-          ...prev.mechanics,
-          [prev.activeEvent]: {
-            ...mech,
-            multiplierGiftProgress: mech.multiplierGiftProgress + 1,
-          },
-        },
-        potato:
-          prev.activeEvent === 'Papa Quemada' &&
-          payload.participantId === prev.potato.currentTurnParticipantId
-            ? { ...prev.potato, turnScore: prev.potato.turnScore + effectivePoints }
-            : prev.potato,
+        collectionHistory: nextHistory,
       }
     })
+    if (flashedId > 0) triggerFlash(flashedId)
+    showToast('Tap-Tap de prueba enviado.')
   }
+
+  useEffect(() => {
+    if (!simConfig.active) return
+    const delayMs = simConfig.speed === 'fast' ? 650 : 1600
+    const intervalId = window.setInterval(() => {
+      dispatchSimulatedGift(simConfig.mode)
+    }, delayMs)
+    return () => {
+      window.clearInterval(intervalId)
+      clearBurstTimers()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [simConfig.active, simConfig.speed, simConfig.mode])
 
   function handleUpdateTimerSeconds(
     event: EventName,
@@ -1344,6 +1777,7 @@ export default function WowmediaDashboard({
   }
 
   function handleTimerControl(event: EventName, action: TimerStatus) {
+    forceImmediateSaveRef.current = true
     setState((prev) => {
       const curr = prev.timers[event]
       const cfgDur = prev.configs[event].durationSeconds
@@ -1364,9 +1798,14 @@ export default function WowmediaDashboard({
           .sort((a, b) => b.score - a.score)
         const totalDiamonds = activePlayers.reduce((sum, p) => sum + p.score, 0)
         const topWinner = activePlayers[0]?.name ?? 'Sin ganadora'
+        const breakdown = buildParticipantBreakdown(prev.participants)
+        const nowLabel = new Date().toLocaleTimeString('es-CO', {
+          hour: '2-digit',
+          minute: '2-digit',
+        })
         const newSession = {
           id: `ses-${Date.now()}`,
-          dateLabel: 'Hoy, en vivo',
+          dateLabel: `Hoy ${nowLabel} · Fin ${event}`,
           room: prev.room,
           mode: event,
           durationLabel: formatClock(Math.max(1, cfgDur - curr.remainingSeconds), true),
@@ -1374,14 +1813,31 @@ export default function WowmediaDashboard({
           winner: topWinner,
           status: 'Completada' as const,
           unassignedCount: prev.giftEvents.filter((g) => g.participantId === 0).length,
+          eventsCount: prev.totalEventsCount,
+          reason: `Finalización de ${event} (Ronda ${curr.round})`,
+          participantBreakdown: breakdown,
         }
+        const nextHistory = appendCollectionHistory(prev.collectionHistory, {
+          room: prev.room,
+          mode: event,
+          round: curr.round,
+          kind: 'round_finish',
+          participantId: activePlayers[0]?.id ?? 0,
+          participantName: topWinner,
+          participantUser: activePlayers[0]?.user ?? '—',
+          donorOrActor: user.name || 'Operador',
+          detail: `Finalizó ${event} · Total: ${totalDiamonds.toLocaleString('es-CO')} pts`,
+          pointsDelta: 0,
+          resultingScore: totalDiamonds,
+        })
         return {
           ...prev,
+          collectionHistory: nextHistory,
           timers: {
             ...prev.timers,
             [event]: { ...curr, status: 'finished' },
           },
-          sessions: [newSession, ...prev.sessions.slice(0, 19)],
+          sessions: [newSession, ...prev.sessions.slice(0, 39)],
         }
       }
 
@@ -1411,6 +1867,7 @@ export default function WowmediaDashboard({
   }
 
   function handleToggleFog(event: EventName) {
+    forceImmediateSaveRef.current = true
     setState((prev) => ({
       ...prev,
       mechanics: {
@@ -1424,6 +1881,7 @@ export default function WowmediaDashboard({
   }
 
   function handleToggleFreeze(event: EventName) {
+    forceImmediateSaveRef.current = true
     setState((prev) => {
       const curr = prev.mechanics[event]
       const nextFrozen = !curr.frozen
@@ -1446,6 +1904,7 @@ export default function WowmediaDashboard({
   }
 
   function handleActivateMultiplier(event: EventName) {
+    forceImmediateSaveRef.current = true
     setState((prev) => {
       const curr = prev.mechanics[event]
       return {
@@ -1463,6 +1922,7 @@ export default function WowmediaDashboard({
   }
 
   function handleSetVsCompetitor(side: 'left' | 'right', participantId: number) {
+    forceImmediateSaveRef.current = true
     setState((prev) => ({
       ...prev,
       vs: {
@@ -1473,6 +1933,7 @@ export default function WowmediaDashboard({
   }
 
   function handleAdjustWins(participantId: number, delta: number) {
+    forceImmediateSaveRef.current = true
     setState((prev) => ({
       ...prev,
       participants: prev.participants.map((p) =>
@@ -1482,22 +1943,43 @@ export default function WowmediaDashboard({
   }
 
   function handleVsRematch() {
-    setState((prev) => ({
-      ...prev,
-      vs: {
-        ...prev.vs,
-        revanchasCount: prev.vs.revanchasCount + 1,
-      },
-      timers: {
-        ...prev.timers,
-        VS: {
-          ...prev.timers.VS,
-          remainingSeconds: prev.configs.VS.durationSeconds,
-          status: 'running',
-          round: prev.timers.VS.round + 1,
+    forceImmediateSaveRef.current = true
+    setState((prev) => {
+      const nextRevancha = prev.vs.revanchasCount + 1
+      const nextRound = prev.timers.VS.round + 1
+      const left = prev.participants.find((p) => p.id === prev.vs.leftParticipantId)
+      const right = prev.participants.find((p) => p.id === prev.vs.rightParticipantId)
+      const nextHistory = appendCollectionHistory(prev.collectionHistory, {
+        room: prev.room,
+        mode: 'VS',
+        round: nextRound,
+        kind: 'round_reset',
+        participantId: left?.id ?? 0,
+        participantName: `${left?.name ?? 'C1'} vs ${right?.name ?? 'C2'}`,
+        participantUser: `${left?.user ?? ''} / ${right?.user ?? ''}`.trim(),
+        donorOrActor: user.name || 'Operador',
+        detail: `Revancha #${nextRevancha} en VS · Ronda ${nextRound}`,
+        pointsDelta: 0,
+      })
+
+      return {
+        ...prev,
+        collectionHistory: nextHistory,
+        vs: {
+          ...prev.vs,
+          revanchasCount: nextRevancha,
         },
-      },
-    }))
+        timers: {
+          ...prev.timers,
+          VS: {
+            ...prev.timers.VS,
+            remainingSeconds: prev.configs.VS.durationSeconds,
+            status: 'running',
+            round: nextRound,
+          },
+        },
+      }
+    })
     showToast('Revancha iniciada y temporizador restablecido.')
   }
 
@@ -1535,6 +2017,8 @@ export default function WowmediaDashboard({
         ...prev.mechanics[event],
         multiplierTargetGifts:
           patch.multiplierGiftThreshold ?? prev.mechanics[event].multiplierTargetGifts,
+        multiplierFactor:
+          patch.multiplierFactor ?? prev.mechanics[event].multiplierFactor,
       }
       return {
         ...prev,
@@ -1872,6 +2356,11 @@ export default function WowmediaDashboard({
                 state={state}
                 isActive={selectedActive}
                 flashParticipantId={flashParticipantId}
+                simulation={simConfig}
+                onStartSimulation={handleStartSimulation}
+                onStopSimulation={handleStopSimulation}
+                onSimulateBurst={handleSimulateBurst}
+                onSimulateTapTap={handleSimulateTapTap}
                 onAdjust={setAdjusting}
                 onQuickAdjust={(id, delta) => handleQuickAdjust(id, delta, 'Activaciones')}
                 onAssignParticipantGift={handleAssignParticipantGift}
@@ -1920,6 +2409,14 @@ export default function WowmediaDashboard({
               />
             )}
           </>
+        )}
+
+        {tab === 'Historial' && (
+          <HistoryView
+            state={state}
+            sessionSeconds={sessionSeconds}
+            onCreateBackupSnapshot={handleCreateBackupSnapshot}
+          />
         )}
 
         {tab === 'Configuración' && (

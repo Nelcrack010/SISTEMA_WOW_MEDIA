@@ -1,14 +1,15 @@
 'use client'
 
+import { ActivationsLiveOverlay } from '@/components/obs/ActivationsLiveOverlay'
+import { VsLiveOverlay } from '@/components/obs/VsLiveOverlay'
 import {
   computeGoalProgress,
   computeTopMvp,
-  computeVsMetrics,
   formatClock,
   getObsVisibleScore,
 } from '@/lib/wowmedia-defaults'
 import type { EventName, Participant, TeamId, WowmediaLiveState } from '@/types/wowmedia'
-import { Avatar, Icon, WidgetPerson } from './ui'
+import { Avatar, WidgetPerson } from './ui'
 
 /**
  * Renderiza el widget OBS de cualquiera de las 6 dinámicas con datos reales,
@@ -51,77 +52,7 @@ export function ObsWidgetRenderer({
   )
 
   if (event === 'VS') {
-    const leftPerson = active.find((p) => p.id === state.vs.leftParticipantId) ?? active[0]
-    const rightPerson =
-      active.find((p) => p.id === state.vs.rightParticipantId && p.id !== leftPerson?.id) ??
-      active.find((p) => p.id !== leftPerson?.id) ??
-      active[1] ??
-      leftPerson
-
-    if (!leftPerson || !rightPerson) {
-      return <div className={`obs-mini empty ${styleClass}`}>Agrega al menos 2 participantes activos para VS.</div>
-    }
-
-    const leftScore = getScore(leftPerson)
-    const rightScore = getScore(rightPerson)
-    const vsMetrics = computeVsMetrics(leftScore, rightScore)
-
-    return (
-      <div className={`obs-mini versus ${styleClass}`} style={scaleTransform}>
-        <div className="obs-vs-col">
-          <WidgetPerson
-            person={leftPerson}
-            rank={vsMetrics.leader === 'left' ? 1 : 2}
-            hideScore={fogActive}
-            hideName={hideNames}
-            displayScore={leftScore}
-            giftCatalog={state.giftCatalog}
-          />
-          {obsCfg.showWinsMvp && (
-            <small className="obs-wins-pill">
-              {leftPerson.wins} {leftPerson.wins === 1 ? 'win' : 'wins'} ·{' '}
-              {Math.floor(leftPerson.wins / Math.max(1, cfg.extraLifeWinsThreshold))} vida extra
-            </small>
-          )}
-        </div>
-
-        <div className="obs-vs-center">
-          <span className="obs-timer-pill">{formatClock(timer.remainingSeconds)}</span>
-          <strong>VS</strong>
-          <span>
-            {fogActive ? '??% · ??%' : `${vsMetrics.leftPercent}% · ${vsMetrics.rightPercent}%`}
-          </span>
-          <small>
-            {fogActive
-              ? 'Puntos ocultos por Niebla'
-              : vsMetrics.diff === 0
-                ? 'Empate en vivo'
-                : `Diferencia · ${vsMetrics.diff.toLocaleString('es-CO')} pts`}
-          </small>
-          <div className="obs-mini-split">
-            <span style={{ width: `${fogActive ? 50 : vsMetrics.leftPercent}%` }} />
-          </div>
-          {statusTags}
-        </div>
-
-        <div className="obs-vs-col">
-          <WidgetPerson
-            person={rightPerson}
-            rank={vsMetrics.leader === 'right' ? 1 : 2}
-            hideScore={fogActive}
-            hideName={hideNames}
-            displayScore={rightScore}
-            giftCatalog={state.giftCatalog}
-          />
-          {obsCfg.showWinsMvp && (
-            <small className="obs-wins-pill">
-              {rightPerson.wins} {rightPerson.wins === 1 ? 'win' : 'wins'} ·{' '}
-              {Math.floor(rightPerson.wins / Math.max(1, cfg.extraLifeWinsThreshold))} vida extra
-            </small>
-          )}
-        </div>
-      </div>
-    )
+    return <VsLiveOverlay state={state} isFullscreenObs={isFullscreenObs} />
   }
 
   if (event === 'Metas') {
@@ -269,17 +200,20 @@ export function ObsWidgetRenderer({
     )
   }
 
-  // Activaciones y Multi PK
+  if (event === 'Activaciones') {
+    return <ActivationsLiveOverlay state={state} isFullscreenObs={isFullscreenObs} />
+  }
+
+  // Multi PK
   const sorted = [...active].sort((a, b) => getScore(b) - getScore(a))
-  const visibleList = sorted.slice(0, event === 'Activaciones' ? 4 : 6)
+  const visibleList = sorted.slice(0, 6)
   const totalMulti = visibleList.reduce((acc, p) => acc + getScore(p), 0)
 
   return (
     <div className={`obs-mini people ${styleClass}`} style={scaleTransform}>
       <div className="obs-goal-head">
         <span>
-          {event.toUpperCase()} · {event === 'Multi PK' ? `RONDA ${timer.round} · ` : ''}
-          {formatClock(timer.remainingSeconds)}
+          {event.toUpperCase()} · RONDA {timer.round} · {formatClock(timer.remainingSeconds)}
         </span>
         {statusTags}
       </div>
@@ -296,7 +230,7 @@ export function ObsWidgetRenderer({
           />
         ))}
       </div>
-      {event === 'Multi PK' && visibleList.length > 0 && (
+      {visibleList.length > 0 && (
         <div className="segmented-score obs-mini-segmented">
           {visibleList.map((p, i) => {
             const val = getScore(p)
@@ -311,9 +245,7 @@ export function ObsWidgetRenderer({
         </div>
       )}
       <small>
-        {event === 'Multi PK'
-          ? `Estilo ${obsCfg.style} · Multiplicador x${mech.multiplierFactor}`
-          : 'Regalos y puntaje sincronizados en tiempo real'}
+        Estilo {obsCfg.style} · Multiplicador x{mech.multiplierFactor}
       </small>
     </div>
   )

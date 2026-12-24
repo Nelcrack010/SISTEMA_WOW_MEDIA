@@ -98,6 +98,28 @@ function normalizeLiveState(raw: Partial<WowmediaLiveState> | null): WowmediaLiv
         : defaults.giftCatalog,
     giftEvents: Array.isArray(raw.giftEvents) ? raw.giftEvents : defaults.giftEvents,
     sessions: Array.isArray(raw.sessions) ? raw.sessions : defaults.sessions,
+    collectionHistory: Array.isArray(raw.collectionHistory)
+      ? raw.collectionHistory.slice(0, 1000)
+      : (Array.isArray(raw.giftEvents) ? raw.giftEvents : defaults.giftEvents).map((ev) => {
+          const target = participants.find((p) => p.id === ev.participantId)
+          return {
+            id: `hist-migrated-${ev.id}`,
+            timestamp: raw.updatedAt ?? new Date().toISOString(),
+            timeLabel: ev.time,
+            room: ev.room || raw.room || '@planawow',
+            mode: (raw.activeEvent ?? 'Activaciones') as WowmediaLiveState['activeEvent'],
+            round: 1,
+            kind: ev.source === 'manual' ? ('gift_manual' as const) : ('gift_tiktok' as const),
+            participantId: ev.participantId,
+            participantName: target?.name ?? 'Sin asignar',
+            participantUser: target?.user ?? '—',
+            donorOrActor: ev.donor,
+            detail: `Regalo ${ev.gift}`,
+            pointsDelta: ev.points,
+            resultingScore: target?.score,
+            externalId: ev.externalId,
+          }
+        }),
   }
 }
 
@@ -178,11 +200,22 @@ function mergeNewerServerTikTokEvents(
     }
   })
 
+  const existingHistoryIds = new Set((clientState.collectionHistory ?? []).map((h) => h.id))
+  const existingHistoryExtIds = new Set(
+    (clientState.collectionHistory ?? [])
+      .map((h) => h.externalId)
+      .filter((x): x is string => Boolean(x)),
+  )
+  const missedHistoryEntries = (serverState.collectionHistory ?? []).filter(
+    (h) => !existingHistoryIds.has(h.id) && (!h.externalId || !existingHistoryExtIds.has(h.externalId)),
+  )
+
   return {
     ...clientState,
     participants: mergedParticipants,
     rooms: syncActiveRoomParticipants(clientState.rooms, clientState.room, mergedParticipants),
     giftEvents: [...missedServerEvents, ...clientState.giftEvents].slice(0, 200),
+    collectionHistory: [...missedHistoryEntries, ...(clientState.collectionHistory ?? [])].slice(0, 1000),
     totalEventsCount: Math.max(
       clientState.totalEventsCount + missedServerEvents.length,
       serverState.totalEventsCount,
