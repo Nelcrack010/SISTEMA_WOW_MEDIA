@@ -1,12 +1,15 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { VsLiveOverlay } from '@/components/obs/VsLiveOverlay'
+import { LivePreviewStage } from '@/components/obs/LivePreviewStage'
 import {
+  DEFAULT_TEAM_NAMES,
   computeGoalProgress,
   computeTopMvp,
   computeVsMetrics,
+  filterRoomGiftEvents,
   getParticipantEventScore,
+  getTeamNames,
 } from '@/lib/wowmedia-defaults'
 import type {
   EventMechanicsState,
@@ -23,6 +26,7 @@ import {
   type RestoreManyRow,
   type RestoreParticipantPayload,
 } from './HistoryModal'
+import { ObsWidgetRenderer } from './ObsWidgetRenderer'
 import { Avatar, Button, EditableTimer, Icon, ObsUrl, WidgetPerson } from './ui'
 
 function GameControls({
@@ -208,15 +212,17 @@ export function CompetitionView({
   onPotatoAction: (action: 'next' | 'eliminate' | 'save' | 'reset' | 'setTurn', targetId?: number) => void
 }) {
   const [customGoalInput, setCustomGoalInput] = useState(String(state.goals.libreTarget))
-  const [showVsPreview, setShowVsPreview] = useState(false)
+  const [showOverlayPreview, setShowOverlayPreview] = useState(false)
   const [showHistoryModal, setShowHistoryModal] = useState(false)
   const [simulateTikTokView, setSimulateTikTokView] = useState(false)
   const [dragOverSide, setDragOverSide] = useState<'left' | 'right' | null>(null)
   const [dragInvalidSide, setDragInvalidSide] = useState<'left' | 'right' | null>(null)
+  const [goalDragOver, setGoalDragOver] = useState(false)
   const [vsNotice, setVsNotice] = useState<string | null>(null)
   const vsDragRef = useRef<{ participantId: number; source: 'roster' | 'left' | 'right' } | null>(
     null,
   )
+  const goalDragParticipantRef = useRef<number | null>(null)
 
   function showVsWarning(msg: string) {
     setVsNotice(msg)
@@ -226,13 +232,13 @@ export function CompetitionView({
   }
 
   useEffect(() => {
-    if (!showVsPreview) return
+    if (!showOverlayPreview) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShowVsPreview(false)
+      if (e.key === 'Escape') setShowOverlayPreview(false)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [showVsPreview])
+  }, [showOverlayPreview])
 
   // Participantes proyectados con el puntaje propio de esta dinámica (independiente de Activaciones)
   const active = useMemo(
@@ -253,7 +259,11 @@ export function CompetitionView({
   const obsCfg = state.obsWidgets[mode]
 
   const totalScore = useMemo(() => active.reduce((sum, p) => sum + p.score, 0), [active])
-  const topMvp = useMemo(() => computeTopMvp(state.giftEvents), [state.giftEvents])
+  const roomEvents = useMemo(
+    () => filterRoomGiftEvents(state.giftEvents, state.room),
+    [state.giftEvents, state.room],
+  )
+  const topMvp = useMemo(() => computeTopMvp(roomEvents), [roomEvents])
 
   // Datos calculados para VS (evitando siempre que un participante se enfrente consigo mismo)
   const vsLeft = active.find((p) => p.id === state.vs.leftParticipantId) ?? active[0]
@@ -337,12 +347,15 @@ export function CompetitionView({
     assignVsWithValidation(targetSide, payload.participantId, payload.source)
   }
 
-  // Datos calculados para Equipos
-  const teamDefs: Array<{ id: TeamId; label: string }> = [
-    { id: 'rosa', label: 'Equipo Rosa' },
-    { id: 'azul', label: 'Equipo Azul' },
-    { id: 'morado', label: 'Equipo Morado' },
-  ].slice(0, cfg.teamCount) as Array<{ id: TeamId; label: 'Equipo Rosa' | 'Equipo Azul' | 'Equipo Morado' }>
+  // Datos calculados para Equipos (con nombres editables)
+  const teamNames = getTeamNames(state.configs.Equipos)
+  const teamDefs: Array<{ id: TeamId; label: string }> = (
+    [
+      { id: 'rosa', label: teamNames.rosa },
+      { id: 'azul', label: teamNames.azul },
+      { id: 'morado', label: teamNames.morado },
+    ] as Array<{ id: TeamId; label: string }>
+  ).slice(0, cfg.teamCount)
 
   const teamsData = teamDefs.map((team) => {
     const members = active.filter((p) => p.teamId === team.id)
@@ -397,11 +410,9 @@ export function CompetitionView({
           <Button icon="rotate" onClick={() => onResetEventScores(mode)}>
             Reiniciar {mode}
           </Button>
-          {mode === 'VS' && (
-            <Button icon="monitor" onClick={() => setShowVsPreview(true)}>
-              Vista previa TikTok
-            </Button>
-          )}
+          <Button icon="monitor" onClick={() => setShowOverlayPreview(true)}>
+            Vista previa TikTok
+          </Button>
           <Button icon="users" onClick={onEditParticipants}>
             Editar participantes ({active.length})
           </Button>
@@ -760,9 +771,10 @@ export function CompetitionView({
                         ? Math.round((t.score / teamsGrandTotal) * 100)
                         : Math.round(100 / teamsData.length)
                     const bg = idx === 0 ? '#db2777' : idx === 1 ? '#2563eb' : '#7c3aed'
+                    const shortLabel = t.label.replace(/^Equipo\s+/i, '') || t.label
                     return (
                       <span key={t.id} style={{ width: `${Math.max(15, pct)}%`, background: bg }}>
-                        {t.label.replace('Equipo ', '')} · {pct}%
+                        {shortLabel} · {pct}%
                       </span>
                     )
                   })}
@@ -792,15 +804,38 @@ export function CompetitionView({
                 >
                   3 equipos
                 </button>
-                <small>Clic en el badge de equipo de un participante para moverlo</small>
+                <small>Edita los nombres de cada grupo arriba o mueve miembros con Cambiar equipo</small>
               </div>
 
               <div className="team-grid" style={{ gridTemplateColumns: `repeat(${teamsData.length}, 1fr)` }}>
                 {teamsData.map((team, index) => (
                   <div className={`team-card team-${index}`} key={team.id}>
                     <h3>
-                      <Icon name="trophy" size={12} />
-                      {team.label}
+                      <Icon name="shield" size={13} />
+                      <input
+                        className="team-name-input"
+                        value={cfg.teamNames?.[team.id] ?? team.label}
+                        placeholder={DEFAULT_TEAM_NAMES[team.id]}
+                        aria-label={`Nombre del grupo ${index + 1}`}
+                        onChange={(e) =>
+                          onUpdateConfig('Equipos', {
+                            teamNames: {
+                              ...teamNames,
+                              [team.id]: e.target.value,
+                            },
+                          })
+                        }
+                        onBlur={(e) => {
+                          if (!e.target.value.trim()) {
+                            onUpdateConfig('Equipos', {
+                              teamNames: {
+                                ...teamNames,
+                                [team.id]: DEFAULT_TEAM_NAMES[team.id],
+                              },
+                            })
+                          }
+                        }}
+                      />
                       <span>{team.wins} wins</span>
                       <b>{team.score.toLocaleString('es-CO')} pts</b>
                     </h3>
@@ -897,9 +932,74 @@ export function CompetitionView({
                 </div>
               )}
 
+              <div className="vs-roster-section goal-roster-section">
+                <div className="vs-roster-head">
+                  <strong>Arrastra a la participante que le toca hacia Representante</strong>
+                  <span>También puedes hacer clic directo sobre una participante para asignarla</span>
+                </div>
+                {active.length === 0 ? (
+                  <p className="vs-empty-note">
+                    No hay participantes activos. Habilita participantes para asignarlos a Metas.
+                  </p>
+                ) : (
+                  <div className="vs-roster-pool">
+                    {active.map((p) => {
+                      const isRep = goalRep?.id === p.id
+                      return (
+                        <button
+                          type="button"
+                          key={p.id}
+                          draggable
+                          onDragStart={(e) => {
+                            goalDragParticipantRef.current = p.id
+                            e.dataTransfer.effectAllowed = 'move'
+                            e.dataTransfer.setData('text/plain', String(p.id))
+                          }}
+                          onDragEnd={() => {
+                            goalDragParticipantRef.current = null
+                            setGoalDragOver(false)
+                          }}
+                          onClick={() => onUpdateGoals({ representativeId: p.id })}
+                          className={`vs-drag-chip goal-drag-chip ${isRep ? 'is-left' : ''}`}
+                          title={`Arrastrar o hacer clic para asignar a ${p.name} en Metas`}
+                        >
+                          <Avatar person={p} size={28} />
+                          <div className="vs-drag-chip-meta">
+                            <strong>{p.name}</strong>
+                            <small>{p.score.toLocaleString('es-CO')} pts</small>
+                          </div>
+                          {isRep && <em className="goal-rep-badge">En turno</em>}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+
               <div className="goal-layout">
-                <div className="goal-person">
-                  <span>REPRESENTANTE</span>
+                <div
+                  className={`goal-person goal-drop-zone ${goalDragOver ? 'is-drag-over' : ''}`}
+                  onDragOver={(e) => {
+                    e.preventDefault()
+                    e.dataTransfer.dropEffect = 'move'
+                    setGoalDragOver(true)
+                  }}
+                  onDragLeave={() => setGoalDragOver(false)}
+                  onDrop={(e) => {
+                    e.preventDefault()
+                    setGoalDragOver(false)
+                    let droppedId = goalDragParticipantRef.current
+                    if (!droppedId) {
+                      const raw = Number(e.dataTransfer.getData('text/plain'))
+                      if (Number.isFinite(raw) && raw > 0) droppedId = raw
+                    }
+                    goalDragParticipantRef.current = null
+                    if (droppedId) {
+                      onUpdateGoals({ representativeId: droppedId })
+                    }
+                  }}
+                >
+                  <span>{goalDragOver ? 'SOLTAR PARTICIPANTE AQUÍ' : 'REPRESENTANTE'}</span>
                   {goalRep && (
                     <button
                       type="button"
@@ -1204,24 +1304,26 @@ export function CompetitionView({
         </aside>
       </div>
 
-      {mode === 'VS' && showVsPreview && (
-        <div className="modal-backdrop" onMouseDown={() => setShowVsPreview(false)}>
+      {showOverlayPreview && (
+        <div className="modal-backdrop" onMouseDown={() => setShowOverlayPreview(false)}>
           <div
             className="overlay-preview-modal is-wide"
             role="dialog"
             aria-modal="true"
-            aria-label="Vista previa del overlay Versus para TikTok Studio"
+            aria-label={`Vista previa del overlay ${mode} para TikTok Studio`}
             onMouseDown={(e) => e.stopPropagation()}
           >
             <div className="gift-picker-modal-head">
               <div>
-                <span>OVERLAY TRANSPARENTE VS · {state.room}</span>
-                <h3>Vista previa Versus para TikTok Studio</h3>
+                <span>
+                  OVERLAY TRANSPARENTE {mode.toUpperCase()} · {state.room}
+                </span>
+                <h3>Vista previa {mode} para TikTok Studio</h3>
               </div>
               <button
                 type="button"
                 className="icon-btn"
-                onClick={() => setShowVsPreview(false)}
+                onClick={() => setShowOverlayPreview(false)}
                 aria-label="Cerrar vista previa"
               >
                 <Icon name="x" size={16} />
@@ -1237,7 +1339,7 @@ export function CompetitionView({
                   type="button"
                   className={`mini-mech-btn mech-fog ${mech.fog ? 'enabled' : ''}`}
                   disabled={!isActive}
-                  onClick={() => onToggleFog('VS')}
+                  onClick={() => onToggleFog(mode)}
                 >
                   <Icon name="fog" size={13} /> Niebla
                 </button>
@@ -1245,7 +1347,7 @@ export function CompetitionView({
                   type="button"
                   className={`mini-mech-btn mech-freeze ${mech.frozen ? 'enabled' : ''}`}
                   disabled={!isActive}
-                  onClick={() => onToggleFreeze('VS')}
+                  onClick={() => onToggleFreeze(mode)}
                 >
                   <Icon name="snow" size={13} /> Congelados
                 </button>
@@ -1253,19 +1355,21 @@ export function CompetitionView({
                   tone={mech.multiplierActive ? 'primary' : 'default'}
                   icon="zap"
                   disabled={!isActive}
-                  onClick={() => onActivateMultiplier('VS')}
+                  onClick={() => onActivateMultiplier(mode)}
                 >
                   {mech.multiplierActive
                     ? `x${mech.multiplierFactor} (${mech.multiplierSecondsLeft}s)`
                     : `x${mech.multiplierFactor}`}
                 </Button>
-                <Button
-                  icon="trophy"
-                  disabled={!isActive || !cfg.revanchaEnabled}
-                  onClick={onVsRematch}
-                >
-                  Revancha ({state.vs.revanchasCount})
-                </Button>
+                {mode === 'VS' && (
+                  <Button
+                    icon="trophy"
+                    disabled={!isActive || !cfg.revanchaEnabled}
+                    onClick={onVsRematch}
+                  >
+                    Revancha ({state.vs.revanchasCount})
+                  </Button>
+                )}
                 <button
                   type="button"
                   className={`btn btn-default ${simulateTikTokView ? 'is-tiktok' : ''}`}
@@ -1278,18 +1382,21 @@ export function CompetitionView({
             </div>
 
             <div className="activation-vertical-preview-stage modal-stage">
-              <VsLiveOverlay
-                state={state}
-                operatorMode={!simulateTikTokView}
-                onSelectParticipant={
-                  isActive && !simulateTikTokView
-                    ? (p) => {
-                        setShowVsPreview(false)
-                        onAdjust(p)
-                      }
-                    : undefined
-                }
-              />
+              <LivePreviewStage room={state.room}>
+                <ObsWidgetRenderer
+                  event={mode}
+                  state={state}
+                  operatorMode={!simulateTikTokView}
+                  onSelectParticipant={
+                    isActive && !simulateTikTokView
+                      ? (p) => {
+                          setShowOverlayPreview(false)
+                          onAdjust(p)
+                        }
+                      : undefined
+                  }
+                />
+              </LivePreviewStage>
             </div>
           </div>
         </div>

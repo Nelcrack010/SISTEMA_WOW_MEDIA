@@ -1,7 +1,11 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { classifyGiftCategory, getGiftBundleMultiplier } from '@/lib/wowmedia-defaults'
+import {
+  DEFAULT_TEAM_NAMES,
+  classifyGiftCategory,
+  getGiftBundleMultiplier,
+} from '@/lib/wowmedia-defaults'
 import type { GiftCatalogItem, Participant, Role, RoomInfo, TeamId, TikTokRemoteGift } from '@/types/wowmedia'
 import type { TikTokProfilePreview } from './TikTokConnector'
 import { Avatar, Button, GiftBadgeIcon, Icon, TikTokLogo } from './ui'
@@ -381,6 +385,9 @@ export function RoomManagerDrawer({
  */
 export function ParticipantDrawer({
   participants,
+  teamNames = DEFAULT_TEAM_NAMES,
+  teamCount = 3,
+  onUpdateTeamName,
   onClose,
   onToggle,
   onAdd,
@@ -392,6 +399,9 @@ export function ParticipantDrawer({
   onRemove,
 }: {
   participants: Participant[]
+  teamNames?: Record<TeamId, string>
+  teamCount?: 2 | 3
+  onUpdateTeamName?: (teamId: TeamId, name: string) => void
   onClose: () => void
   onToggle: (id: number) => void
   onAdd: (
@@ -545,14 +555,38 @@ export function ParticipantDrawer({
           </div>
           <div className="inline-add-actions">
             <select value={teamId} onChange={(e) => setTeamId(e.target.value as TeamId)}>
-              <option value="rosa">Equipo Rosa</option>
-              <option value="azul">Equipo Azul</option>
-              <option value="morado">Equipo Morado</option>
+              <option value="rosa">{teamNames.rosa || DEFAULT_TEAM_NAMES.rosa}</option>
+              <option value="azul">{teamNames.azul || DEFAULT_TEAM_NAMES.azul}</option>
+              {teamCount >= 3 && (
+                <option value="morado">{teamNames.morado || DEFAULT_TEAM_NAMES.morado}</option>
+              )}
             </select>
             <Button tone="primary" icon="plus" onClick={handleAdd} disabled={lookingUp}>
               {lookingUp ? 'Vinculando…' : 'Agregar participante'}
             </Button>
           </div>
+          {onUpdateTeamName && (
+            <div className="drawer-team-names-bar">
+              <span>Nombres de grupos:</span>
+              <div className="drawer-team-names-inputs">
+                {(['rosa', 'azul', 'morado'] as TeamId[]).slice(0, teamCount).map((tid) => (
+                  <input
+                    key={tid}
+                    className={`drawer-team-name-input team-${tid}`}
+                    value={teamNames[tid] ?? ''}
+                    placeholder={DEFAULT_TEAM_NAMES[tid]}
+                    aria-label={`Nombre del grupo ${tid}`}
+                    onChange={(e) => onUpdateTeamName(tid, e.target.value)}
+                    onBlur={(e) => {
+                      if (!e.target.value.trim()) {
+                        onUpdateTeamName(tid, DEFAULT_TEAM_NAMES[tid])
+                      }
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
           {lookupResult?.found && (
             <div className="tiktok-lookup-preview compact">
               <Avatar
@@ -637,9 +671,9 @@ export function ParticipantDrawer({
                     value={p.teamId}
                     onChange={(e) => onUpdateParticipant(p.id, { teamId: e.target.value as TeamId })}
                   >
-                    <option value="rosa">Rosa</option>
-                    <option value="azul">Azul</option>
-                    <option value="morado">Morado</option>
+                    <option value="rosa">{teamNames.rosa || DEFAULT_TEAM_NAMES.rosa}</option>
+                    <option value="azul">{teamNames.azul || DEFAULT_TEAM_NAMES.azul}</option>
+                    <option value="morado">{teamNames.morado || DEFAULT_TEAM_NAMES.morado}</option>
                   </select>
                 </strong>
                 <div className="inline-handle-editor">

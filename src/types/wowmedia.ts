@@ -107,6 +107,7 @@ export type EventConfigItem = {
   libreTarget: number
   scenarioLevels: [number, number, number]
   potatoStepGoal: number
+  teamNames?: Record<TeamId, string>
 }
 
 export type ObsWidgetConfig = {

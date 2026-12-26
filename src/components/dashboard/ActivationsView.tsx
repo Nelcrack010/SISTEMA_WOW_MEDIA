@@ -1,7 +1,9 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
-import { OBS_SLUGS } from '@/lib/wowmedia-defaults'
+import { ActivationsLiveOverlay } from '@/components/obs/ActivationsLiveOverlay'
+import { LivePreviewStage } from '@/components/obs/LivePreviewStage'
+import { computeTopMvp, filterRoomGiftEvents } from '@/lib/wowmedia-defaults'
 import type { EventName, Participant, SessionReportRecord, WowmediaLiveState } from '@/types/wowmedia'
 import {
   HistoryModal,
@@ -13,7 +15,9 @@ import {
   Button,
   GiftBadgeIcon,
   Icon,
+  ObsUrl,
   TikTokLogo,
+  normalizeGiftKey,
   resolveGiftIconUrl,
 } from './ui'
 
@@ -79,46 +83,25 @@ export function ActivationsView({
   const [query, setQuery] = useState('')
   const [participantSearch, setParticipantSearch] = useState('')
   const [pickingGiftFor, setPickingGiftFor] = useState<Participant | null>(null)
+  const [giftPickerFilter, setGiftPickerFilter] = useState<'1pt' | 'todos'>('1pt')
   const [confirmReset, setConfirmReset] = useState(false)
   const [showHistoryModal, setShowHistoryModal] = useState(false)
-  const [copiedObsUrl, setCopiedObsUrl] = useState(false)
-
-  // Copia la URL de OBS de Activaciones para pegarla directamente en OBS / TikTok Live Studio
-  async function handleCopyObsUrl() {
-    const path = `/obs/${OBS_SLUGS.Activaciones}`
-    const url = typeof window !== 'undefined' ? `${window.location.origin}${path}` : path
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(url)
-      } else {
-        const temp = document.createElement('textarea')
-        temp.value = url
-        temp.style.position = 'fixed'
-        temp.style.opacity = '0'
-        document.body.appendChild(temp)
-        temp.select()
-        document.execCommand('copy')
-        document.body.removeChild(temp)
-      }
-    } catch {
-      // Fallback silencioso si el navegador bloquea el portapapeles
-    }
-    setCopiedObsUrl(true)
-    window.setTimeout(() => setCopiedObsUrl(false), 1800)
-  }
+  const [showOverlayPreview, setShowOverlayPreview] = useState(false)
+  const [simulateTikTokView, setSimulateTikTokView] = useState(false)
 
   // Cerrar modales flotantes con la tecla Escape
   useEffect(() => {
-    if (!pickingGiftFor && !showHistoryModal) return
+    if (!pickingGiftFor && !showHistoryModal && !showOverlayPreview) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setPickingGiftFor(null)
         setShowHistoryModal(false)
+        setShowOverlayPreview(false)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [pickingGiftFor, showHistoryModal])
+  }, [pickingGiftFor, showHistoryModal, showOverlayPreview])
 
   const active = useMemo(
     () => state.participants.filter((p) => p.active).sort((a, b) => b.score - a.score),
@@ -135,12 +118,10 @@ export function ActivationsView({
 
   // Filtrar los regalos exclusivamente por la sala actual
   const roomEvents = useMemo(
-    () =>
-      state.giftEvents.filter(
-        (e) => !e.room || e.room.toLowerCase() === state.room.toLowerCase(),
-      ),
+    () => filterRoomGiftEvents(state.giftEvents, state.room),
     [state.giftEvents, state.room],
   )
+  const topMvp = useMemo(() => computeTopMvp(roomEvents), [roomEvents])
 
   const unassignedCount = useMemo(
     () => roomEvents.filter((e) => e.participantId === 0).length,
@@ -182,12 +163,8 @@ export function ActivationsView({
           <p>Regalos, iconos de TikTok, podio y puntajes filtrados por sala en tiempo real.</p>
         </div>
         <div className="heading-actions">
-          <Button
-            tone={copiedObsUrl ? 'primary' : 'default'}
-            icon={copiedObsUrl ? 'check' : 'copy'}
-            onClick={() => void handleCopyObsUrl()}
-          >
-            {copiedObsUrl ? 'URL copiada' : 'Copiar URL OBS'}
+          <Button icon="monitor" onClick={() => setShowOverlayPreview(true)}>
+            Vista previa TikTok
           </Button>
           <Button icon="history" onClick={() => setShowHistoryModal(true)}>
             Historial
@@ -214,6 +191,8 @@ export function ActivationsView({
           )}
         </div>
       </div>
+
+      <ObsUrl event="Activaciones" />
 
       <section className="panel activations-timer-bar activations-mech-bar">
         <div className="activations-mult-progress">
@@ -582,36 +561,156 @@ export function ActivationsView({
           >
             <div className="gift-picker-modal-head">
               <div>
-                <span>ICONOS OFICIALES DE TIKTOK</span>
+                <span>ICONOS ACTIVADORES DE TIKTOK</span>
                 <h3>Vincular icono a {pickingGiftFor.name}</h3>
               </div>
               <button type="button" className="icon-btn" onClick={() => setPickingGiftFor(null)}>
                 <Icon name="x" size={16} />
               </button>
             </div>
+            <div className="quick-filters compact" style={{ padding: '0 0 10px' }}>
+              <button
+                type="button"
+                className={giftPickerFilter === '1pt' ? 'active' : ''}
+                onClick={() => setGiftPickerFilter('1pt')}
+              >
+                Activadores 1 pt
+              </button>
+              <button
+                type="button"
+                className={giftPickerFilter === 'todos' ? 'active' : ''}
+                onClick={() => setGiftPickerFilter('todos')}
+              >
+                Todos ({state.giftCatalog.length})
+              </button>
+            </div>
             <div className="gift-picker-modal-grid">
-              {state.giftCatalog.map((g) => {
-                const isSelected = pickingGiftFor.gift === g.name
-                const coinPrice = g.diamonds && g.diamonds > 0 ? g.diamonds : g.points
-                return (
-                  <button
-                    type="button"
-                    key={g.id}
-                    className={`gift-picker-tile ${isSelected ? 'selected' : ''}`}
-                    onClick={() => {
-                      onAssignParticipantGift(pickingGiftFor.id, g.name, g.iconUrl)
-                      setPickingGiftFor(null)
-                    }}
-                    title={`${g.name} · ${coinPrice.toLocaleString('es-CO')} ${coinPrice === 1 ? 'moneda' : 'monedas'} TikTok`}
-                  >
-                    <GiftBadgeIcon name={g.name} iconUrl={g.iconUrl} size={38} />
-                    <span>{g.name}</span>
-                    <small className="gift-picker-price">
-                      {coinPrice.toLocaleString('es-CO')} {coinPrice === 1 ? 'moneda' : 'monedas'}
-                    </small>
-                  </button>
-                )
-              })}
+              {state.giftCatalog
+                .filter((g) => {
+                  if (giftPickerFilter === 'todos') return true
+                  const coinPrice = g.diamonds && g.diamonds > 0 ? g.diamonds : g.points
+                  return coinPrice === 1
+                })
+                .map((g) => {
+                  const isSelected = pickingGiftFor.gift === g.name
+                  const coinPrice = g.diamonds && g.diamonds > 0 ? g.diamonds : g.points
+                  const inUseBy = active.find(
+                    (other) =>
+                      other.id !== pickingGiftFor.id &&
+                      normalizeGiftKey(other.gift) === normalizeGiftKey(g.name),
+                  )
+                  return (
+                    <button
+                      type="button"
+                      key={g.id}
+                      className={`gift-picker-tile ${isSelected ? 'selected' : ''} ${inUseBy ? 'is-in-use' : ''}`}
+                      onClick={() => {
+                        onAssignParticipantGift(pickingGiftFor.id, g.name, g.iconUrl)
+                        setPickingGiftFor(null)
+                      }}
+                      title={
+                        inUseBy
+                          ? `${g.name} (${coinPrice} pt) · En uso por ${inUseBy.name}`
+                          : `${g.name} · ${coinPrice.toLocaleString('es-CO')} ${coinPrice === 1 ? 'moneda' : 'monedas'} TikTok`
+                      }
+                    >
+                      <GiftBadgeIcon name={g.name} iconUrl={g.iconUrl} size={38} />
+                      <span>{g.name}</span>
+                      <small className="gift-picker-price">
+                        {inUseBy
+                          ? `En uso: ${inUseBy.name}`
+                          : `${coinPrice.toLocaleString('es-CO')} ${coinPrice === 1 ? 'pt · Libre' : 'monedas'}`}
+                      </small>
+                    </button>
+                  )
+                })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Vista previa transparente del overlay vertical de Activaciones */}
+      {showOverlayPreview && (
+        <div className="modal-backdrop" onMouseDown={() => setShowOverlayPreview(false)}>
+          <div
+            className="overlay-preview-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Vista previa del overlay Activaciones para TikTok Studio"
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <div className="gift-picker-modal-head">
+              <div>
+                <span>OVERLAY TRANSPARENTE ACTIVACIONES · {state.room}</span>
+                <h3>Vista previa Activaciones para TikTok Studio</h3>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setShowOverlayPreview(false)}
+                aria-label="Cerrar vista previa"
+              >
+                <Icon name="x" size={16} />
+              </button>
+            </div>
+
+            <div className="overlay-preview-toolbar">
+              <small className="widget-mvp-note">
+                MVP sala: {topMvp.donor} · {topMvp.points.toLocaleString('es-CO')} pts
+              </small>
+              <div className="overlay-preview-actions">
+                <button
+                  type="button"
+                  className={`mini-mech-btn mech-fog ${mech.fog ? 'enabled' : ''}`}
+                  disabled={!isActive}
+                  onClick={() => onToggleFog('Activaciones')}
+                >
+                  <Icon name="fog" size={13} /> Niebla
+                </button>
+                <button
+                  type="button"
+                  className={`mini-mech-btn mech-freeze ${mech.frozen ? 'enabled' : ''}`}
+                  disabled={!isActive}
+                  onClick={() => onToggleFreeze('Activaciones')}
+                >
+                  <Icon name="snow" size={13} /> Congelados
+                </button>
+                <Button
+                  tone={mech.multiplierActive ? 'primary' : 'default'}
+                  icon="zap"
+                  disabled={!isActive}
+                  onClick={() => onActivateMultiplier('Activaciones')}
+                >
+                  {mech.multiplierActive
+                    ? `x${mech.multiplierFactor} (${mech.multiplierSecondsLeft}s)`
+                    : `x${mech.multiplierFactor}`}
+                </Button>
+                <button
+                  type="button"
+                  className={`btn btn-default ${simulateTikTokView ? 'is-tiktok' : ''}`}
+                  onClick={() => setSimulateTikTokView((v) => !v)}
+                >
+                  <Icon name="monitor" size={14} />
+                  {simulateTikTokView ? 'Modo operador' : 'Vista exacta TikTok'}
+                </button>
+              </div>
+            </div>
+
+            <div className="activation-vertical-preview-stage modal-stage">
+              <LivePreviewStage room={state.room}>
+                <ActivationsLiveOverlay
+                  state={state}
+                  operatorMode={!simulateTikTokView}
+                  onSelectParticipant={
+                    isActive && !simulateTikTokView
+                      ? (p) => {
+                          setShowOverlayPreview(false)
+                          onAdjust(p)
+                        }
+                      : undefined
+                  }
+                />
+              </LivePreviewStage>
             </div>
           </div>
         </div>

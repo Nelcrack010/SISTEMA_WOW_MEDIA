@@ -16,6 +16,7 @@ export function ObsLiveWidget({
 }) {
   const [state, setState] = useState<WowmediaLiveState>(initialState)
   const lastVersionRef = useRef(initialState.version ?? 0)
+  const lastUpdatedAtRef = useRef(initialState.updatedAt ?? '')
 
   useEffect(() => {
     document.documentElement.classList.add('obs-transparent-mode')
@@ -38,6 +39,9 @@ export function ObsLiveWidget({
         if (typeof next.version === 'number') {
           lastVersionRef.current = Math.max(lastVersionRef.current, next.version)
         }
+        if (next.updatedAt) {
+          lastUpdatedAtRef.current = next.updatedAt
+        }
         setState(next)
       }
     }
@@ -49,8 +53,14 @@ export function ObsLiveWidget({
         const data = (await res.json()) as { state?: WowmediaLiveState }
         if (!data.state) return
         const incomingVer = data.state.version ?? 0
-        if (incomingVer > lastVersionRef.current || lastVersionRef.current === 0) {
+        const incomingUpdatedAt = data.state.updatedAt ?? ''
+        if (
+          incomingVer !== lastVersionRef.current ||
+          incomingUpdatedAt !== lastUpdatedAtRef.current ||
+          lastVersionRef.current === 0
+        ) {
           lastVersionRef.current = incomingVer
+          lastUpdatedAtRef.current = incomingUpdatedAt
           setState(data.state)
         }
       } catch {
@@ -101,11 +111,7 @@ export function ObsLiveWidget({
   }, [event])
 
   return (
-    <main
-      className={`obs-fullscreen-stage ${
-        event === 'Activaciones' || event === 'VS' ? 'obs-stage-vertical' : ''
-      }`}
-    >
+    <main className="obs-fullscreen-stage obs-stage-vertical">
       <ObsWidgetRenderer event={event} state={state} isFullscreenObs />
     </main>
   )

@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { applyTikTokEvent } from '@/lib/tiktok-connector'
+import { applyTikTokEvent, resolveElectronInternalToken } from '@/lib/tiktok-connector'
 import type { TikTokWorkerEvent } from '@/lib/tiktok-connector'
 
 export const dynamic = 'force-dynamic'
@@ -10,10 +10,10 @@ export const dynamic = 'force-dynamic'
  * Solo acepta peticiones desde localhost con el token secreto de Electron.
  */
 export async function POST(request: Request) {
-  // Verificar que viene de Electron (token interno compartido por variable de entorno)
-  const internalToken = process.env.WOWMEDIA_INTERNAL_TOKEN
+  // Verificar que viene de Electron (token interno compartido por variable de entorno o archivo local)
+  const internalToken = resolveElectronInternalToken()
   const authHeader = request.headers.get('x-internal-token')
-  if (internalToken && authHeader !== internalToken) {
+  if (!internalToken || authHeader !== internalToken) {
     return NextResponse.json({ error: 'No autorizado.' }, { status: 401 })
   }
 

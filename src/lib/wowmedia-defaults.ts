@@ -14,6 +14,7 @@ import type {
   SessionParticipantBreakdown,
   SessionReportRecord,
   TeamId,
+  TikTokRemoteGift,
   WowmediaLiveState,
 } from '@/types/wowmedia'
 
@@ -102,16 +103,29 @@ const FEATURED_PARTICIPANTS: Array<{
   wins: number
   teamId: TeamId
 }> = [
-  { name: 'Antua', user: '@antua.oficial', gift: 'León', score: 14920, wins: 2, teamId: 'rosa' },
-  { name: 'Nico', user: '@nico.enlive', gift: 'Galaxia', score: 12480, wins: 1, teamId: 'rosa' },
-  { name: 'Xiomara', user: '@xiomara.tv', gift: 'Rosa', score: 8750, wins: 2, teamId: 'azul' },
-  { name: 'Victoria', user: '@victoriawow', gift: 'Perfume', score: 6320, wins: 1, teamId: 'azul' },
-  { name: 'Valeria', user: '@valeria.live', gift: 'Confeti', score: 5940, wins: 1, teamId: 'morado' },
-  { name: 'Camila', user: '@camila.wow', gift: 'Corazón', score: 4810, wins: 0, teamId: 'morado' },
+  { name: 'Antua', user: '@antua.oficial', gift: 'Rosa', score: 0, wins: 0, teamId: 'rosa' },
+  { name: 'Nico', user: '@nico.enlive', gift: 'TikTok', score: 0, wins: 0, teamId: 'rosa' },
+  { name: 'Xiomara', user: '@xiomara.tv', gift: 'Gatito', score: 0, wins: 0, teamId: 'azul' },
+  { name: 'Victoria', user: '@victoriawow', gift: 'Helado', score: 0, wins: 0, teamId: 'azul' },
+  { name: 'Valeria', user: '@valeria.live', gift: 'GG', score: 0, wins: 0, teamId: 'morado' },
+  { name: 'Camila', user: '@camila.wow', gift: 'Heart Me', score: 0, wins: 0, teamId: 'morado' },
 ]
 
 const EXTRA_NAMES = ['Mariana', 'José', 'Luz', 'Mateo', 'Sofía', 'Diego', 'Valentina', 'Lucas']
-const EXTRA_GIFTS = ['Rosa', 'Corazón', 'Perfume', 'Confeti', 'TikTok']
+const EXTRA_GIFTS = [
+  'Pesas',
+  'Chile',
+  'Tenis',
+  'Rosa Blanca',
+  'Fresa',
+  'Balón',
+  'Café',
+  'Paleta',
+  'Estrella',
+  'Aplauso',
+  'Naranja',
+  'Boba',
+]
 const TEAM_ORDER: TeamId[] = ['rosa', 'azul', 'morado']
 
 /**
@@ -127,7 +141,7 @@ export function createInitialParticipants(): Participant[] {
     active: true,
     wins: item.wins,
     teamId: item.teamId,
-    potatoStatus: idx === 0 ? 'salvado' : idx === 1 ? 'turno' : idx === 3 ? 'eliminado' : 'espera',
+    potatoStatus: idx === 0 ? 'turno' : 'espera',
   }))
 
   const standby: Participant[] = Array.from({ length: 46 }, (_, index) => {
@@ -171,32 +185,150 @@ export function classifyGiftCategory(coins: number): GiftCatalogItem['category']
 // Precios verificados con la cantidad real de monedas/diamantes de TikTok LIVE (diamond_count)
 export const INITIAL_GIFT_CATALOG: GiftCatalogItem[] = [
   { id: 1, name: 'Rosa', points: 1, diamonds: 1, tiktokGiftId: 5655, category: 'Básico' },
-  { id: 2, name: 'Corazón', points: 5, diamonds: 5, tiktokGiftId: 5487, category: 'Básico' },
-  { id: 3, name: 'TikTok', points: 1, diamonds: 1, tiktokGiftId: 5269, category: 'Básico' },
+  { id: 2, name: 'TikTok', points: 1, diamonds: 1, tiktokGiftId: 5269, category: 'Básico' },
+  { id: 3, name: 'Gatito', points: 1, diamonds: 1, category: 'Básico' },
   { id: 4, name: 'Helado', points: 1, diamonds: 1, tiktokGiftId: 5827, category: 'Básico' },
-  { id: 5, name: 'Micrófono', points: 199, diamonds: 199, tiktokGiftId: 133120, category: 'Medio' },
-  { id: 6, name: 'Confeti', points: 100, diamonds: 100, tiktokGiftId: 5585, category: 'Medio' },
-  { id: 7, name: 'Perfume', points: 20, diamonds: 20, tiktokGiftId: 5658, category: 'Básico' },
-  { id: 8, name: 'Gafas', points: 199, diamonds: 199, tiktokGiftId: 5509, category: 'Medio' },
-  { id: 9, name: 'Rosa x10', points: 10, diamonds: 10, tiktokGiftId: 5655, category: 'Básico' },
-  { id: 10, name: 'Corona', points: 299, diamonds: 299, category: 'Medio' },
-  { id: 11, name: 'Fuego Artificial', points: 1088, diamonds: 1088, tiktokGiftId: 6090, category: 'Premium' },
-  { id: 12, name: 'Diamante', points: 1099, diamonds: 1099, tiktokGiftId: 16286, category: 'Premium' },
-  { id: 13, name: 'Galaxia', points: 1000, diamonds: 1000, tiktokGiftId: 11046, category: 'Premium' },
-  { id: 14, name: 'Cohete', points: 10000, diamonds: 10000, tiktokGiftId: 6149, category: 'Premium' },
-  { id: 15, name: 'León', points: 29999, diamonds: 29999, tiktokGiftId: 6369, category: 'Premium' },
-  { id: 16, name: 'Castillo', points: 20000, diamonds: 20000, tiktokGiftId: 6833, category: 'Premium' },
-  { id: 17, name: 'Dragón', points: 500, diamonds: 500, tiktokGiftId: 13072, category: 'Medio' },
-  { id: 18, name: 'Universo TikTok', points: 44999, diamonds: 44999, tiktokGiftId: 9101, category: 'Premium' },
+  { id: 5, name: 'GG', points: 1, diamonds: 1, category: 'Básico' },
+  { id: 6, name: 'Heart Me', points: 1, diamonds: 1, category: 'Básico' },
+  { id: 7, name: 'Pesas', points: 1, diamonds: 1, category: 'Básico' },
+  { id: 8, name: 'Chile', points: 1, diamonds: 1, category: 'Básico' },
+  { id: 9, name: 'Tenis', points: 1, diamonds: 1, category: 'Básico' },
+  { id: 10, name: 'Rosa Blanca', points: 1, diamonds: 1, category: 'Básico' },
+  { id: 11, name: 'Fresa', points: 1, diamonds: 1, category: 'Básico' },
+  { id: 12, name: 'Balón', points: 1, diamonds: 1, category: 'Básico' },
+  { id: 13, name: 'Café', points: 1, diamonds: 1, category: 'Básico' },
+  { id: 14, name: 'Paleta', points: 1, diamonds: 1, category: 'Básico' },
+  { id: 15, name: 'Estrella', points: 1, diamonds: 1, category: 'Básico' },
+  { id: 16, name: 'Aplauso', points: 1, diamonds: 1, category: 'Básico' },
+  { id: 17, name: 'Naranja', points: 1, diamonds: 1, category: 'Básico' },
+  { id: 18, name: 'Boba', points: 1, diamonds: 1, category: 'Básico' },
+  { id: 19, name: 'Corazón', points: 5, diamonds: 5, tiktokGiftId: 5487, category: 'Básico' },
+  { id: 20, name: 'Panda', points: 5, diamonds: 5, category: 'Básico' },
+  { id: 21, name: 'Rosa x10', points: 10, diamonds: 10, tiktokGiftId: 5655, category: 'Básico' },
+  { id: 22, name: 'Fuego', points: 10, diamonds: 10, category: 'Básico' },
+  { id: 23, name: 'Perfume', points: 20, diamonds: 20, tiktokGiftId: 5658, category: 'Básico' },
+  { id: 24, name: 'Dona', points: 30, diamonds: 30, category: 'Básico' },
+  { id: 25, name: 'Gorra', points: 99, diamonds: 99, category: 'Básico' },
+  { id: 26, name: 'Confeti', points: 100, diamonds: 100, tiktokGiftId: 5585, category: 'Medio' },
+  { id: 27, name: 'Micrófono', points: 199, diamonds: 199, tiktokGiftId: 133120, category: 'Medio' },
+  { id: 28, name: 'Gafas', points: 199, diamonds: 199, tiktokGiftId: 5509, category: 'Medio' },
+  { id: 29, name: 'Corona', points: 299, diamonds: 299, category: 'Medio' },
+  { id: 30, name: 'Dragón', points: 500, diamonds: 500, tiktokGiftId: 13072, category: 'Medio' },
+  { id: 31, name: 'Pistola de Dinero', points: 500, diamonds: 500, category: 'Medio' },
+  { id: 32, name: 'Cisne', points: 699, diamonds: 699, category: 'Medio' },
+  { id: 33, name: 'Galaxia', points: 1000, diamonds: 1000, tiktokGiftId: 11046, category: 'Premium' },
+  { id: 34, name: 'Fuego Artificial', points: 1088, diamonds: 1088, tiktokGiftId: 6090, category: 'Premium' },
+  { id: 35, name: 'Diamante', points: 1099, diamonds: 1099, tiktokGiftId: 16286, category: 'Premium' },
+  { id: 36, name: 'Auto Deportivo', points: 7000, diamonds: 7000, category: 'Premium' },
+  { id: 37, name: 'Yate', points: 9888, diamonds: 9888, category: 'Premium' },
+  { id: 38, name: 'Cohete', points: 10000, diamonds: 10000, tiktokGiftId: 6149, category: 'Premium' },
+  { id: 39, name: 'Castillo', points: 20000, diamonds: 20000, tiktokGiftId: 6833, category: 'Premium' },
+  { id: 40, name: 'León', points: 29999, diamonds: 29999, tiktokGiftId: 6369, category: 'Premium' },
+  { id: 41, name: 'Universo TikTok', points: 44999, diamonds: 44999, tiktokGiftId: 9101, category: 'Premium' },
 ]
 
-export const INITIAL_GIFT_EVENTS: GiftEvent[] = [
-  { id: 1, donor: '@soyluis_27', gift: 'León', points: 29999, time: '20:41:08', participantId: 1, room: '@sweetdance_wow' },
-  { id: 2, donor: '@marcela.g', gift: 'Galaxia', points: 1000, time: '20:40:52', participantId: 2, room: '@sweetdance_wow' },
-  { id: 3, donor: '@elparce88', gift: 'Rosa x10', points: 10, time: '20:40:31', participantId: 3, room: '@sweetdance_wow' },
-  { id: 4, donor: '@daniela_mx', gift: 'Perfume', points: 20, time: '20:39:56', participantId: 4, room: '@sweetdance_wow' },
-  { id: 5, donor: '@carlos.pro', gift: 'Confeti', points: 100, time: '20:39:22', participantId: 0, room: '@sweetdance_wow' },
-]
+export const DEFAULT_TEAM_NAMES: Record<TeamId, string> = {
+  rosa: 'Equipo Rosa',
+  azul: 'Equipo Azul',
+  morado: 'Equipo Morado',
+}
+
+/**
+ * Devuelve los nombres personalizados de los equipos con respaldo seguro por defecto.
+ */
+export function getTeamNames(config?: Pick<EventConfigItem, 'teamNames'>): Record<TeamId, string> {
+  const custom = config?.teamNames
+  return {
+    rosa: custom?.rosa?.trim() || DEFAULT_TEAM_NAMES.rosa,
+    azul: custom?.azul?.trim() || DEFAULT_TEAM_NAMES.azul,
+    morado: custom?.morado?.trim() || DEFAULT_TEAM_NAMES.morado,
+  }
+}
+
+function normalizeGiftNameKey(name: string): string {
+  return name
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+}
+
+/**
+ * Selecciona un icono activador de 1 punto que no esté siendo usado por otro participante.
+ * Si todos los de 1 punto del catálogo ya están ocupados, busca uno libre en los regalos remotos de TikTok
+ * o elige el regalo libre de menor valor.
+ */
+export function pickUnusedActivationGift(
+  participants: Pick<Participant, 'gift' | 'active'>[],
+  giftCatalog: GiftCatalogItem[],
+  remoteGifts: TikTokRemoteGift[] = [],
+  excludeParticipantId?: number,
+): { giftName: string; iconUrl?: string; newCatalogItem?: GiftCatalogItem } {
+  const relevant = participants as Array<Pick<Participant, 'gift' | 'active'> & { id?: number }>
+  const usedByActive = new Set(
+    relevant
+      .filter((p) => p.active && p.id !== excludeParticipantId)
+      .map((p) => normalizeGiftNameKey(p.gift)),
+  )
+  const usedByAny = new Set(
+    relevant
+      .filter((p) => p.id !== excludeParticipantId)
+      .map((p) => normalizeGiftNameKey(p.gift)),
+  )
+
+  const onePointCatalog = giftCatalog.filter(
+    (g) => g.points === 1 || g.diamonds === 1,
+  )
+
+  // 1) Priorizar un icono de 1 pt libre en toda la sala; si no hay, al menos libre entre activos
+  const freeOnePtAll = onePointCatalog.find((g) => !usedByAny.has(normalizeGiftNameKey(g.name)))
+  if (freeOnePtAll) {
+    return { giftName: freeOnePtAll.name, iconUrl: freeOnePtAll.iconUrl }
+  }
+  const freeOnePtActive = onePointCatalog.find((g) => !usedByActive.has(normalizeGiftNameKey(g.name)))
+  if (freeOnePtActive) {
+    return { giftName: freeOnePtActive.name, iconUrl: freeOnePtActive.iconUrl }
+  }
+
+  // 2) Buscar iconos de 1 moneda extraídos de TikTok que aún no se usen
+  const freeRemoteOnePt = remoteGifts.find(
+    (rg) =>
+      rg.diamonds === 1 &&
+      !usedByActive.has(normalizeGiftNameKey(rg.name)) &&
+      !giftCatalog.some((g) => g.tiktokGiftId === rg.id),
+  )
+  if (freeRemoteOnePt) {
+    const nextId = Math.max(0, ...giftCatalog.map((g) => g.id)) + 1
+    const newCatalogItem: GiftCatalogItem = {
+      id: nextId,
+      name: freeRemoteOnePt.name,
+      points: 1,
+      diamonds: 1,
+      category: 'Básico',
+      iconUrl: freeRemoteOnePt.iconUrl,
+      tiktokGiftId: freeRemoteOnePt.id,
+    }
+    return {
+      giftName: newCatalogItem.name,
+      iconUrl: newCatalogItem.iconUrl,
+      newCatalogItem,
+    }
+  }
+
+  // 3) Respaldo: regalo no usado ordenado por menor cantidad de puntos
+  const byLowest = [...giftCatalog].sort((a, b) => a.points - b.points)
+  const freeAny =
+    byLowest.find((g) => !usedByAny.has(normalizeGiftNameKey(g.name))) ??
+    byLowest.find((g) => !usedByActive.has(normalizeGiftNameKey(g.name))) ??
+    byLowest[0]
+
+  return {
+    giftName: freeAny?.name ?? 'Rosa',
+    iconUrl: freeAny?.iconUrl,
+  }
+}
+
+export const INITIAL_GIFT_EVENTS: GiftEvent[] = []
 
 const DEFAULT_DURATIONS: Record<EventName, number> = {
   Activaciones: 600,
@@ -205,15 +337,6 @@ const DEFAULT_DURATIONS: Record<EventName, number> = {
   Equipos: 300,
   Metas: 300,
   'Papa Quemada': 30,
-}
-
-const DEFAULT_REMAINING: Record<EventName, number> = {
-  Activaciones: 600,
-  VS: 105,
-  'Multi PK': 105,
-  Equipos: 208,
-  Metas: 258,
-  'Papa Quemada': 18,
 }
 
 function createBaseConfig(event: EventName): EventConfigItem {
@@ -240,15 +363,16 @@ function createBaseConfig(event: EventName): EventConfigItem {
     libreTarget: 25000,
     scenarioLevels: [1000, 2000, 5000],
     potatoStepGoal: 30,
+    teamNames: { ...DEFAULT_TEAM_NAMES },
   }
 }
 
 function createBaseTimer(event: EventName): EventTimerState {
   return {
     durationSeconds: DEFAULT_DURATIONS[event],
-    remainingSeconds: DEFAULT_REMAINING[event],
-    status: event === 'VS' ? 'running' : 'idle',
-    round: event === 'Multi PK' ? 3 : event === 'Papa Quemada' ? 2 : 1,
+    remainingSeconds: DEFAULT_DURATIONS[event],
+    status: 'idle',
+    round: 1,
   }
 }
 
@@ -300,35 +424,15 @@ export function createInitialLiveState(): WowmediaLiveState {
 
   const participants = createInitialParticipants()
 
-  const initialHistory: CollectionHistoryEntry[] = INITIAL_GIFT_EVENTS.map((ev, idx) => {
-    const p = participants.find((item) => item.id === ev.participantId)
-    return {
-      id: `hist-seed-${ev.id}`,
-      timestamp: new Date(Date.now() - idx * 45000).toISOString(),
-      timeLabel: ev.time,
-      room: ev.room,
-      mode: 'Activaciones',
-      round: 1,
-      kind: 'gift_tiktok',
-      participantId: ev.participantId,
-      participantName: p?.name ?? 'Sin asignar',
-      participantUser: p?.user ?? '—',
-      donorOrActor: ev.donor,
-      detail: `Regalo ${ev.gift}`,
-      pointsDelta: ev.points,
-      resultingScore: p?.score,
-    }
-  })
-
   return {
     version: 1,
     updatedAt: new Date().toISOString(),
     room: '@sweetdance_wow',
     rooms: createInitialRooms(participants),
-    connected: true,
-    sessionSeconds: 4462, // 01:14:22
-    totalEventsCount: 284,
-    activeEvent: 'VS',
+    connected: false,
+    sessionSeconds: 0,
+    totalEventsCount: 0,
+    activeEvent: 'Activaciones',
     selectedEvent: 'Activaciones',
     participants,
     eventScores: {},
@@ -347,19 +451,19 @@ export function createInitialLiveState(): WowmediaLiveState {
       mode: 'escenario',
       representativeId: 1,
       libreTarget: 25000,
-      scenarioLevel: 2,
+      scenarioLevel: 1,
       extraTimeAddedSeconds: 0,
     },
     potato: {
-      currentTurnParticipantId: 2,
-      currentRound: 2,
-      roundGoal: 60,
-      turnScore: 34,
+      currentTurnParticipantId: 1,
+      currentRound: 1,
+      roundGoal: 30,
+      turnScore: 0,
       championParticipantId: null,
     },
     rankingCode: 'WOW-2478',
     sessions: INITIAL_SESSIONS,
-    collectionHistory: initialHistory,
+    collectionHistory: [],
   }
 }
 
@@ -541,6 +645,14 @@ function findTopDonor(events: GiftEvent[]): { donor: string; points: number } | 
     }
   }
   return { donor: topDonor, points: topPoints }
+}
+
+/**
+ * Filtra los regalos recibidos pertenecientes exclusivamente a la sala especificada.
+ */
+export function filterRoomGiftEvents(giftEvents: GiftEvent[], room: string): GiftEvent[] {
+  const roomKey = room.trim().toLowerCase()
+  return giftEvents.filter((ev) => !ev.room || ev.room.trim().toLowerCase() === roomKey)
 }
 
 /**

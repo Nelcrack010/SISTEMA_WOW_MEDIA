@@ -2,8 +2,10 @@ node_modules/
 .next/
 out/
 dist/
-dist-desktop/
+dist-desktop/*
+!dist-desktop/WOWMEDIA LIVE Setup 1.0.0.exe
 electron-bundle/
+electron/bin-cache/
 build/
 .cache/
 .env*

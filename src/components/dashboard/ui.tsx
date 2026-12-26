@@ -38,6 +38,15 @@ export type IconName =
   | 'logout'
   | 'sparkles'
   | 'history'
+  | 'crown'
+  | 'swords'
+  | 'shield'
+  | 'target'
+  | 'flame'
+  | 'heart'
+  | 'globe'
+  | 'medal'
+  | 'smartphone'
 
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   const paths: Record<IconName, ReactNode> = {
@@ -189,6 +198,59 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
         <path d="M12 7v5l3 2" />
       </>
     ),
+    crown: (
+      <>
+        <path d="M3 18h18l-1.5-9-4.5 3.5L12 5l-3 7.5L4.5 9 3 18Z" />
+        <path d="M4 21h16" />
+      </>
+    ),
+    swords: (
+      <>
+        <path d="M14.5 17.5 3 6V3h3l11.5 11.5" />
+        <path d="m13 19 6-6M16 16l4 4M19 21l2-2" />
+        <path d="m9.5 14.5-5 5M3 21l2-2M14.5 6.5 18 3h3v3l-3.5 3.5" />
+      </>
+    ),
+    shield: (
+      <>
+        <path d="M12 3 4 6v6c0 5 3.4 8.7 8 10 4.6-1.3 8-5 8-10V6l-8-3Z" />
+      </>
+    ),
+    target: (
+      <>
+        <circle cx="12" cy="12" r="9" />
+        <circle cx="12" cy="12" r="5" />
+        <circle cx="12" cy="12" r="1.5" />
+      </>
+    ),
+    flame: (
+      <>
+        <path d="M12 2c.5 3-2 4.8-2 7.5 0 1.4 1 2.5 2.3 2.5 1.7 0 2.7-1.5 2.7-3.2 2.4 1.8 4 4.4 4 7.2a7 7 0 1 1-14 0c0-3.8 2.6-7.4 7-14Z" />
+      </>
+    ),
+    heart: (
+      <>
+        <path d="M12 20s-7-4.5-9-9a5.2 5.2 0 0 1 9-3.6A5.2 5.2 0 0 1 21 11c-2 4.5-9 9-9 9Z" />
+      </>
+    ),
+    globe: (
+      <>
+        <circle cx="12" cy="12" r="9" />
+        <path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" />
+      </>
+    ),
+    medal: (
+      <>
+        <path d="M7.2 15 4 4h5l3 6 3-6h5l-3.2 11" />
+        <circle cx="12" cy="16" r="5" />
+      </>
+    ),
+    smartphone: (
+      <>
+        <rect x="6" y="2" width="12" height="20" rx="2.5" />
+        <path d="M11 18h2" />
+      </>
+    ),
   }
 
   return (
@@ -235,6 +297,20 @@ export function TikTokLogo({ size = 14 }: { size?: number }) {
 const GIFT_FALLBACK_SYMBOLS: Record<string, string> = {
   rosa: '🌹',
   'rosa x10': '💐',
+  'rosa blanca': '🤍',
+  gatito: '🐱',
+  'heart me': '🫶',
+  pesas: '🏋️',
+  chile: '🌶️',
+  tenis: '🎾',
+  fresa: '🍓',
+  balon: '⚽',
+  cafe: '☕',
+  paleta: '🍭',
+  estrella: '⭐',
+  aplauso: '👏',
+  naranja: '🍊',
+  boba: '🧋',
   corazon: '💖',
   tiktok: '🎵',
   helado: '🍦',
@@ -251,6 +327,16 @@ const GIFT_FALLBACK_SYMBOLS: Record<string, string> = {
   castillo: '🏰',
   dragon: '🐉',
   'universo tiktok': '🪐',
+  gg: '🎮',
+  fuego: '🔥',
+  dona: '🍩',
+  panda: '🐼',
+  gorra: '🧢',
+  globo: '🎈',
+  cisne: '🦢',
+  'pistola de dinero': '💸',
+  'auto deportivo': '🏎️',
+  yate: '🛥️',
 }
 
 export function normalizeGiftKey(name: string): string {
@@ -398,44 +484,212 @@ export function Button({
   )
 }
 
+export type TikTokTunnelState = {
+  status: 'idle' | 'downloading' | 'starting' | 'connected' | 'error' | 'stopped'
+  publicUrl: string | null
+  error: string | null
+  updatedAt: string
+  mode?: 'electron' | 'node' | 'env'
+}
+
 /**
- * Muestra la URL real de OBS Browser Source con copia rápida y apertura directa.
+ * Copia texto al portapapeles usando Clipboard API con respaldo compatible en Electron y navegador.
+ */
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (!text) return false
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // Usar fallback clásico
+  }
+  try {
+    const temp = document.createElement('textarea')
+    temp.value = text
+    temp.style.position = 'fixed'
+    temp.style.opacity = '0'
+    document.body.appendChild(temp)
+    temp.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(temp)
+    return ok
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Consulta y controla el túnel HTTPS automático (`trycloudflare.com`) para TikTok LIVE Studio.
+ */
+export function useTikTokStudioTunnel() {
+  const [tunnel, setTunnel] = useState<TikTokTunnelState>({
+    status: 'idle',
+    publicUrl: null,
+    error: null,
+    updatedAt: '',
+  })
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    let timerId: number | null = null
+
+    async function poll() {
+      try {
+        const res = await fetch('/api/wowmedia/tiktok-studio-url', { cache: 'no-store' })
+        if (!res.ok || !active) return
+        const data = (await res.json()) as { tunnel?: TikTokTunnelState }
+        if (data.tunnel && active) {
+          setTunnel(data.tunnel)
+          if (data.tunnel.status === 'downloading' || data.tunnel.status === 'starting') {
+            timerId = window.setTimeout(() => void poll(), 1600)
+          }
+        }
+      } catch {
+        // Ignorar errores transitorios
+      }
+    }
+
+    void poll()
+    return () => {
+      active = false
+      if (timerId !== null) window.clearTimeout(timerId)
+    }
+  }, [])
+
+  async function startTunnel() {
+    setBusy(true)
+    try {
+      const res = await fetch('/api/wowmedia/tiktok-studio-url', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'start' }),
+      })
+      if (!res.ok) return
+      const data = (await res.json()) as { tunnel?: TikTokTunnelState }
+      if (data.tunnel) {
+        setTunnel(data.tunnel)
+        // Sondear brevemente hasta que el túnel entregue su URL HTTPS
+        for (let attempt = 0; attempt < 18; attempt++) {
+          await new Promise((r) => setTimeout(r, 1500))
+          const pollRes = await fetch('/api/wowmedia/tiktok-studio-url', { cache: 'no-store' })
+          if (!pollRes.ok) break
+          const pollData = (await pollRes.json()) as { tunnel?: TikTokTunnelState }
+          if (!pollData.tunnel) break
+          setTunnel(pollData.tunnel)
+          if (
+            pollData.tunnel.status !== 'downloading' &&
+            pollData.tunnel.status !== 'starting'
+          ) {
+            break
+          }
+        }
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return { tunnel, busy, startTunnel }
+}
+
+/**
+ * Muestra la URL HTTPS válida para TikTok LIVE Studio y la URL local para OBS Browser Source.
  */
 export function ObsUrl({ event }: { event: EventName }) {
-  const [copied, setCopied] = useState(false)
+  const [copiedTarget, setCopiedTarget] = useState<'tiktok' | 'obs' | null>(null)
   const [origin, setOrigin] = useState('')
+  const { tunnel, busy, startTunnel } = useTikTokStudioTunnel()
 
   useEffect(() => {
     setOrigin(window.location.origin)
   }, [])
 
   const path = `/obs/${OBS_SLUGS[event]}`
-  const url = origin ? `${origin}${path}` : path
+  const localUrl = origin ? `${origin}${path}` : path
+  const isOriginHttps = origin.startsWith('https://') && !origin.includes('localhost') && !origin.includes('127.0.0.1')
+  const tikTokUrl = tunnel.publicUrl
+    ? `${tunnel.publicUrl.replace(/\/+$/, '')}${path}`
+    : isOriginHttps
+      ? localUrl
+      : null
+  const isConnecting = busy || tunnel.status === 'downloading' || tunnel.status === 'starting'
 
-  function handleCopy() {
-    void navigator.clipboard?.writeText(url)
-    setCopied(true)
-    window.setTimeout(() => setCopied(false), 1800)
+  async function handleCopy(target: 'tiktok' | 'obs', value: string) {
+    await copyTextToClipboard(value)
+    setCopiedTarget(target)
+    window.setTimeout(() => setCopiedTarget(null), 1800)
   }
 
   return (
-    <div className="event-obs">
-      <span>
+    <div className="event-obs event-obs-dual">
+      <div className="event-obs-main">
         <span className="event-obs-icon">
           <Icon name="link" size={15} />
         </span>
-        <span>
-          <small>URL OBS independiente</small>
-          <strong>{url}</strong>
-        </span>
-      </span>
+        <div className="event-obs-copy">
+          <div className="event-obs-badges">
+            <small>URL para TikTok LIVE Studio (HTTPS)</small>
+            {tikTokUrl ? (
+              <em className="obs-url-status is-ready">Lista</em>
+            ) : isConnecting ? (
+              <em className="obs-url-status is-pending">
+                {tunnel.status === 'downloading' ? 'Descargando túnel…' : 'Conectando HTTPS…'}
+              </em>
+            ) : (
+              <em className="obs-url-status is-off">Sin túnel HTTPS</em>
+            )}
+          </div>
+          {tikTokUrl ? (
+            <strong>{tikTokUrl}</strong>
+          ) : (
+            <span className="event-obs-hint">
+              {tunnel.error
+                ? tunnel.error
+                : isConnecting
+                  ? 'Generando enlace seguro https://*.trycloudflare.com para TikTok Studio…'
+                  : 'TikTok Studio exige https:// válido. Pulsa "Activar HTTPS" para generar tu enlace.'}
+            </span>
+          )}
+          <span className="event-obs-local-line">
+            Local OBS: <code>{localUrl}</code>
+          </span>
+        </div>
+      </div>
+
       <div className="event-obs-actions">
-        <a className="btn btn-default" href={path} target="_blank" rel="noreferrer">
-          <Icon name="external" size={14} /> Abrir OBS
-        </a>
-        <Button tone={copied ? 'primary' : 'default'} icon={copied ? 'check' : 'copy'} onClick={handleCopy}>
-          {copied ? 'Copiada' : 'Copiar URL'}
+        {tikTokUrl ? (
+          <Button
+            tone={copiedTarget === 'tiktok' ? 'primary' : 'default'}
+            icon={copiedTarget === 'tiktok' ? 'check' : 'copy'}
+            onClick={() => void handleCopy('tiktok', tikTokUrl)}
+          >
+            {copiedTarget === 'tiktok' ? 'Copiada TikTok' : 'Copiar TikTok Studio'}
+          </Button>
+        ) : (
+          <Button
+            tone="primary"
+            icon="zap"
+            disabled={isConnecting}
+            onClick={() => void startTunnel()}
+          >
+            {isConnecting ? 'Preparando HTTPS…' : 'Activar HTTPS'}
+          </Button>
+        )}
+
+        <Button
+          tone={copiedTarget === 'obs' ? 'primary' : 'default'}
+          icon={copiedTarget === 'obs' ? 'check' : 'copy'}
+          onClick={() => void handleCopy('obs', localUrl)}
+        >
+          {copiedTarget === 'obs' ? 'OBS copiada' : 'Copiar OBS local'}
         </Button>
+
+        <a className="btn btn-default" href={path} target="_blank" rel="noreferrer">
+          <Icon name="external" size={14} /> Abrir
+        </a>
       </div>
     </div>
   )

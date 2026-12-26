@@ -303,7 +303,7 @@ export function HistoryModal({
               <Icon name="history" size={20} />
               <strong>Sin cortes guardados con puntos</strong>
               <span>
-                Pulsa &ldquo;Guardar puntos actuales&rdquo; antes de reiniciar o cambiar de dinámica
+                Pulsa &ldquo;Guardar Activaciones ahora&rdquo; antes de reiniciar o cambiar de dinámica
                 para conservar los puntajes aquí.
               </span>
             </div>

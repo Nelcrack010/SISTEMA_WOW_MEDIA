@@ -11,6 +11,7 @@ import {
   computeParticipantTopMvp,
   computeTopMvp,
   computeVsMetrics,
+  filterRoomGiftEvents,
   formatClock,
   getObsVisibleScore,
   getParticipantEventScore,
@@ -85,10 +86,7 @@ export function VsLiveOverlay({
   )
 
   const roomEvents = useMemo(
-    () =>
-      state.giftEvents.filter(
-        (e) => !e.room || e.room.toLowerCase() === state.room.toLowerCase(),
-      ),
+    () => filterRoomGiftEvents(state.giftEvents, state.room),
     [state.giftEvents, state.room],
   )
   const topMvp = useMemo(() => computeTopMvp(roomEvents), [roomEvents])
@@ -219,13 +217,13 @@ export function VsLiveOverlay({
     const content = (
       <>
         <div className="tt-avatar-wrap tt-vs-bar-avatar">
-          <Avatar person={person} size={38} />
+          <Avatar person={person} size={28} />
           <span className="tt-gift-mini" title={person.gift}>
-            <GiftBadgeIcon name={person.gift} iconUrl={giftIconUrl} size={15} />
+            <GiftBadgeIcon name={person.gift} iconUrl={giftIconUrl} size={13} />
           </span>
           {isLeader && (
             <span className="tt-vs-mini-crown" title="Líder actual">
-              <Icon name="trophy" size={10} />
+              <Icon name="crown" size={9} />
             </span>
           )}
         </div>
@@ -246,7 +244,11 @@ export function VsLiveOverlay({
           {obsCfg.showWinsMvp && (
             <span className="tt-vs-bar-meta">
               <em>{person.wins}w</em>
-              {extraLives > 0 && <b className="tt-vs-bar-life">♥{extraLives}</b>}
+              {extraLives > 0 && (
+                <b className="tt-vs-bar-life">
+                  <Icon name="heart" size={9} /> {extraLives}
+                </b>
+              )}
             </span>
           )}
         </div>
@@ -311,7 +313,8 @@ export function VsLiveOverlay({
       <div className="tt-vs-bar-top-strip">
         <div className={`tt-vs-clock-pill ${isCriticalCountdown ? 'is-sniper' : ''}`}>
           <span className={`tt-live-dot status-${timer.status}`} />
-          <small>{isCriticalCountdown ? '⚡ SNIPER' : `VS · R${timer.round}`}</small>
+          <Icon name={isCriticalCountdown ? 'zap' : 'swords'} size={11} />
+          <small>{isCriticalCountdown ? 'SNIPER' : `VS · R${timer.round}`}</small>
           <strong className={isCriticalCountdown ? 'is-critical' : ''}>
             {formatClock(timer.remainingSeconds)}
           </strong>
@@ -319,7 +322,7 @@ export function VsLiveOverlay({
 
         {comebackAlert && (
           <div className={`tt-vs-comeback-pill side-${comebackAlert.side}`}>
-            <span aria-hidden="true">🔥</span>
+            <Icon name="flame" size={11} />
             <span>¡REMONTADA DE {comebackAlert.name.toUpperCase()}!</span>
           </div>
         )}
@@ -399,8 +402,19 @@ export function VsLiveOverlay({
             )}
             {operatorMode && frozenActive && (
               <span className="tt-vs-frozen-note">
-                · OBS fijo ({getObsVisibleScore(leftPerson, mech).toLocaleString('es-CO')} /{' '}
-                {getObsVisibleScore(rightPerson, mech).toLocaleString('es-CO')})
+                · OBS fijo (
+                {getObsVisibleScore(
+                  leftPerson,
+                  mech,
+                  getParticipantEventScore(state, 'VS', leftPerson),
+                ).toLocaleString('es-CO')}{' '}
+                /{' '}
+                {getObsVisibleScore(
+                  rightPerson,
+                  mech,
+                  getParticipantEventScore(state, 'VS', rightPerson),
+                ).toLocaleString('es-CO')}
+                )
               </span>
             )}
           </div>
@@ -419,7 +433,7 @@ export function VsLiveOverlay({
           </div>
 
           <div className="tt-vs-bar-footer">
-            <Icon name="trophy" size={11} />
+            <Icon name="crown" size={10} />
             <span>
               MVP: <strong>{topMvp.donor}</strong> · {topMvp.points.toLocaleString('es-CO')}
             </span>

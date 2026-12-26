@@ -1,10 +1,20 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { LivePreviewStage } from '@/components/obs/LivePreviewStage'
 import { EVENT_NAMES } from '@/lib/wowmedia-defaults'
 import type { EventName, ObsWidgetConfig, WidgetStyle, WowmediaLiveState } from '@/types/wowmedia'
 import { ObsWidgetRenderer } from './ObsWidgetRenderer'
-import { Button, Icon, ObsUrl } from './ui'
+import { Button, Icon, ObsUrl, type IconName } from './ui'
+
+const WIDGET_EVENT_ICONS: Record<EventName, IconName> = {
+  Activaciones: 'sparkles',
+  VS: 'swords',
+  'Multi PK': 'users',
+  Equipos: 'shield',
+  Metas: 'target',
+  'Papa Quemada': 'flame',
+}
 
 /**
  * Vista de Widgets OBS con vista previa interactiva en tiempo real y ajustes persistentes por dinámica.
@@ -21,6 +31,7 @@ export function WidgetsView({
   const [widget, setWidget] = useState<EventName>(state.activeEvent)
   const [draft, setDraft] = useState<ObsWidgetConfig>(state.obsWidgets[widget])
   const [savedToast, setSavedToast] = useState(false)
+  const [lightBackdrop, setLightBackdrop] = useState(false)
 
   useEffect(() => {
     setDraft(state.obsWidgets[widget])
@@ -75,9 +86,7 @@ export function WidgetsView({
               onClick={() => setWidget(name)}
             >
               <span>
-                <Icon
-                  name={name === 'Metas' ? 'report' : name === 'Papa Quemada' ? 'clock' : 'trophy'}
-                />
+                <Icon name={WIDGET_EVENT_ICONS[name]} />
               </span>
               {name}
               <Icon name="chevron" size={14} />
@@ -91,13 +100,24 @@ export function WidgetsView({
               <strong>Vista previa · {widget}</strong>
               <span>1920 × 1080 · fondo transparente · {draft.style} · {draft.scale}%</span>
             </div>
-            <span className="preview-live">
-              <i />
-              {state.activeEvent === widget ? 'ACTIVO EN SALA' : 'LISTO PARA OBS'}
-            </span>
+            <div className="preview-toolbar-right">
+              <button
+                type="button"
+                className="btn btn-default preview-bg-toggle"
+                onClick={() => setLightBackdrop((v) => !v)}
+              >
+                {lightBackdrop ? 'Fondo oscuro' : 'Fondo claro'}
+              </button>
+              <span className="preview-live">
+                <i />
+                {state.activeEvent === widget ? 'ACTIVO EN SALA' : 'LISTO PARA OBS'}
+              </span>
+            </div>
           </div>
-          <div className="checker">
-            <ObsWidgetRenderer event={widget} state={previewState} />
+          <div className={`checker ${lightBackdrop ? 'is-light' : 'is-dark'}`}>
+            <LivePreviewStage room={state.room}>
+              <ObsWidgetRenderer event={widget} state={previewState} />
+            </LivePreviewStage>
           </div>
           <ObsUrl event={widget} />
         </section>

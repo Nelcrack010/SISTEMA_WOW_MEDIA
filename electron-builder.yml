@@ -23,6 +23,10 @@ extraResources:
     to: seed
     filter:
       - '**/*'
+  - from: electron-bundle/bin
+    to: bin
+    filter:
+      - '**/*'
 linux:
   executableName: wowmedia-live
   icon: electron/assets/icon.png

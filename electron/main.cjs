@@ -1,8 +1,9 @@
 const { app, BrowserWindow, Menu, clipboard, dialog, shell } = require('electron')
-const { spawn } = require('child_process')
+const { spawn, spawnSync } = require('child_process')
 const crypto = require('crypto')
 const fs = require('fs')
 const http = require('http')
+const https = require('https')
 const net = require('net')
 const path = require('path')
 
@@ -13,6 +14,15 @@ const MAX_LOG_BYTES = 2 * 1024 * 1024
 let mainWindow = null
 let serverProcess = null
 let tikTokWorker = null
+let tunnelProcess = null
+let tunnelDownloadPromise = null
+let tunnelTargetSiteUrl = null
+let tunnelState = {
+  status: 'idle',
+  publicUrl: null,
+  error: null,
+  updatedAt: new Date().toISOString(),
+}
 let isQuitting = false
 let activeContext = null
 let internalToken = null
@@ -217,23 +227,317 @@ function pushEventToNextServer(event, siteUrl, token) {
   req.end()
 }
 
+// ---------------------------------------------------------------------------
+// Túnel HTTPS (cloudflared) para enlaces válidos en TikTok LIVE Studio
+// ---------------------------------------------------------------------------
+
+function setTunnelState(patch) {
+  tunnelState = {
+    ...tunnelState,
+    ...patch,
+    updatedAt: new Date().toISOString(),
+  }
+}
+
+function getCloudflaredAssetInfo() {
+  if (process.platform === 'win32') {
+    const asset =
+      process.arch === 'ia32' ? 'cloudflared-windows-386.exe' : 'cloudflared-windows-amd64.exe'
+    return {
+      exeName: 'cloudflared.exe',
+      url: `https://github.com/cloudflare/cloudflared/releases/latest/download/${asset}`,
+    }
+  }
+  const linuxAsset =
+    process.arch === 'arm64'
+      ? 'cloudflared-linux-arm64'
+      : process.arch === 'arm'
+        ? 'cloudflared-linux-arm'
+        : 'cloudflared-linux-amd64'
+  return {
+    exeName: 'cloudflared',
+    url: `https://github.com/cloudflare/cloudflared/releases/latest/download/${linuxAsset}`,
+  }
+}
+
+function resolveExistingCloudflared(userDataDir) {
+  const { exeName } = getCloudflaredAssetInfo()
+  const localCandidates = [
+    path.join(process.resourcesPath || '', 'bin', exeName),
+    path.join(userDataDir, 'bin', exeName),
+  ]
+  for (const candidate of localCandidates) {
+    try {
+      if (candidate && fs.existsSync(candidate) && fs.statSync(candidate).size > 500000) {
+        return candidate
+      }
+    } catch {
+      // Continuar
+    }
+  }
+
+  try {
+    const probe = spawnSync(exeName, ['--version'], {
+      windowsHide: true,
+      timeout: 3000,
+      stdio: 'ignore',
+    })
+    if (probe.status === 0) return exeName
+  } catch {
+    // No está instalado globalmente
+  }
+
+  return null
+}
+
+function downloadFileWithRedirects(downloadUrl, destPath, redirectsLeft = 10) {
+  return new Promise((resolve, reject) => {
+    const tmpPath = `${destPath}.tmp`
+    const req = https.get(
+      downloadUrl,
+      { headers: { 'User-Agent': 'WOWMEDIA-LIVE-Desktop' }, timeout: 30000 },
+      (res) => {
+        const status = res.statusCode || 0
+        if ([301, 302, 303, 307, 308].includes(status) && res.headers.location) {
+          res.resume()
+          if (redirectsLeft <= 0) {
+            reject(new Error('Demasiadas redirecciones descargando cloudflared.'))
+            return
+          }
+          const nextUrl = new URL(res.headers.location, downloadUrl).toString()
+          downloadFileWithRedirects(nextUrl, destPath, redirectsLeft - 1).then(resolve, reject)
+          return
+        }
+
+        if (status !== 200) {
+          res.resume()
+          reject(new Error(`No se pudo descargar cloudflared (HTTP ${status}).`))
+          return
+        }
+
+        fs.mkdirSync(path.dirname(destPath), { recursive: true })
+        const out = fs.createWriteStream(tmpPath)
+        res.pipe(out)
+        out.on('finish', () => {
+          out.close(() => {
+            try {
+              const size = fs.statSync(tmpPath).size
+              if (size < 1000000) {
+                fs.rmSync(tmpPath, { force: true })
+                reject(new Error('El binario descargado de cloudflared está incompleto.'))
+                return
+              }
+              fs.renameSync(tmpPath, destPath)
+              if (process.platform !== 'win32') {
+                fs.chmodSync(destPath, 0o755)
+              }
+              resolve(destPath)
+            } catch (err) {
+              reject(err)
+            }
+          })
+        })
+        out.on('error', (err) => {
+          fs.rmSync(tmpPath, { force: true })
+          reject(err)
+        })
+      },
+    )
+    req.on('timeout', () => {
+      req.destroy(new Error('Tiempo de espera agotado descargando cloudflared.'))
+    })
+    req.on('error', (err) => {
+      fs.rmSync(tmpPath, { force: true })
+      reject(err)
+    })
+  })
+}
+
+async function ensureCloudflaredBinary(userDataDir) {
+  const existing = resolveExistingCloudflared(userDataDir)
+  if (existing) return existing
+
+  if (!tunnelDownloadPromise) {
+    const { exeName, url } = getCloudflaredAssetInfo()
+    const targetPath = path.join(userDataDir, 'bin', exeName)
+    setTunnelState({
+      status: 'downloading',
+      publicUrl: null,
+      error: null,
+    })
+    tunnelDownloadPromise = downloadFileWithRedirects(url, targetPath).finally(() => {
+      tunnelDownloadPromise = null
+    })
+  }
+  return tunnelDownloadPromise
+}
+
+function stopTikTokStudioTunnel(markStopped = false) {
+  if (tunnelProcess) {
+    const proc = tunnelProcess
+    tunnelProcess = null
+    try {
+      proc.kill('SIGTERM')
+      setTimeout(() => {
+        if (proc.exitCode === null) {
+          try {
+            proc.kill('SIGKILL')
+          } catch {
+            // Ignorar
+          }
+        }
+      }, 1500).unref()
+    } catch {
+      // Ignorar
+    }
+  }
+  if (markStopped) {
+    setTunnelState({ status: 'stopped', publicUrl: null, error: null })
+  }
+}
+
+async function startTikTokStudioTunnel(siteUrl, storage, forceRestart = false) {
+  if (!siteUrl || !storage) return tunnelState
+  if (
+    !forceRestart &&
+    tunnelTargetSiteUrl === siteUrl &&
+    (tunnelState.status === 'connected' || tunnelState.status === 'starting' || tunnelState.status === 'downloading')
+  ) {
+    return tunnelState
+  }
+
+  stopTikTokStudioTunnel(false)
+  tunnelTargetSiteUrl = siteUrl
+
+  try {
+    const binPath = await ensureCloudflaredBinary(storage.userDataDir)
+    if (isQuitting) return tunnelState
+
+    setTunnelState({ status: 'starting', publicUrl: null, error: null })
+    const logPath = path.join(storage.userDataDir, 'logs', 'tunnel.log')
+    const tunnelLog = fs.createWriteStream(logPath, { flags: 'w' })
+
+    const proc = spawn(
+      binPath,
+      ['tunnel', '--no-autoupdate', '--protocol', 'http2', '--url', siteUrl],
+      {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      },
+    )
+    tunnelProcess = proc
+
+    let settled = false
+    const startupTimer = setTimeout(() => {
+      if (!settled && tunnelProcess === proc) {
+        settled = true
+        setTunnelState({
+          status: 'error',
+          publicUrl: null,
+          error: 'Tiempo de espera agotado generando la URL HTTPS para TikTok Studio.',
+        })
+      }
+    }, 35000)
+    startupTimer.unref()
+
+    const inspectChunk = (chunk) => {
+      const text = chunk.toString()
+      try {
+        tunnelLog.write(text)
+      } catch {
+        // Ignorar
+      }
+      const match = text.match(/(https:\/\/[a-z0-9-]+\.trycloudflare\.com)\b/i)
+      if (match && tunnelProcess === proc) {
+        settled = true
+        clearTimeout(startupTimer)
+        setTunnelState({
+          status: 'connected',
+          publicUrl: match[1],
+          error: null,
+        })
+      }
+    }
+
+    proc.stdout?.on('data', inspectChunk)
+    proc.stderr?.on('data', inspectChunk)
+
+    proc.on('error', (err) => {
+      clearTimeout(startupTimer)
+      tunnelLog.end()
+      if (tunnelProcess === proc) tunnelProcess = null
+      if (!settled) {
+        settled = true
+        setTunnelState({
+          status: 'error',
+          publicUrl: null,
+          error: `No se pudo iniciar el túnel HTTPS: ${err.message}`,
+        })
+      }
+    })
+
+    proc.on('exit', (code) => {
+      clearTimeout(startupTimer)
+      tunnelLog.end()
+      if (tunnelProcess === proc) tunnelProcess = null
+      if (!isQuitting && !settled) {
+        settled = true
+        setTunnelState({
+          status: 'error',
+          publicUrl: null,
+          error: `El túnel HTTPS se cerró inesperadamente (código ${code ?? 'desconocido'}).`,
+        })
+      }
+    })
+  } catch (err) {
+    setTunnelState({
+      status: 'error',
+      publicUrl: null,
+      error: err instanceof Error ? err.message : String(err),
+    })
+  }
+
+  return tunnelState
+}
+
 /**
  * Levanta un servidor HTTP mínimo en un puerto libre para recibir comandos
- * del proceso Next.js standalone y reenviarlos al worker via IPC.
+ * del proceso Next.js standalone y reenviarlos al worker via IPC o al túnel HTTPS.
  * Devuelve el puerto asignado.
  */
 function startControlServer(token) {
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
-      if (req.method !== 'POST' || req.url !== '/tiktok-cmd') {
-        res.writeHead(404).end()
-        return
-      }
       const auth = req.headers['x-internal-token']
       if (token && auth !== token) {
         res.writeHead(401).end()
         return
       }
+
+      if (req.method === 'GET' && req.url === '/tunnel-status') {
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(tunnelState))
+        return
+      }
+
+      if (req.method === 'POST' && req.url === '/tunnel-start') {
+        if (activeContext?.siteUrl && activeContext?.storage) {
+          void startTikTokStudioTunnel(activeContext.siteUrl, activeContext.storage, true)
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(tunnelState))
+        return
+      }
+
+      if (req.method === 'POST' && req.url === '/tunnel-stop') {
+        stopTikTokStudioTunnel(true)
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(tunnelState))
+        return
+      }
+
+      if (req.method !== 'POST' || req.url !== '/tiktok-cmd') {
+        res.writeHead(404).end()
+        return
+      }
+
       let body = ''
       req.on('data', (chunk) => { body += chunk })
       req.on('end', () => {
@@ -301,10 +605,21 @@ function stopTikTokWorker() {
  * Arranca el servidor Next.js standalone utilizando el runtime Node embebido en Electron.
  */
 async function startEmbeddedServer(storage) {
+  // Token interno compartido entre Electron, worker TikTok y servidor Next.js
+  internalToken = process.env.WOWMEDIA_INTERNAL_TOKEN || crypto.randomBytes(24).toString('hex')
+  const ctrlPort = await startControlServer(internalToken)
+
+  try {
+    fs.writeFileSync(path.join(storage.userDataDir, 'ctrl-port.txt'), String(ctrlPort))
+    fs.writeFileSync(path.join(storage.userDataDir, 'ctrl-token.txt'), internalToken, { mode: 0o600 })
+  } catch {
+    // Continuar aunque no se puedan escribir archivos auxiliares
+  }
+
   if (process.env.WOWMEDIA_DEV_URL) {
     const devUrl = process.env.WOWMEDIA_DEV_URL.replace(/\/+$/, '')
     await waitForServerReady(devUrl, null, [])
-    return { siteUrl: devUrl, port: new URL(devUrl).port || '3000' }
+    return { siteUrl: devUrl, port: new URL(devUrl).port || '3000', ctrlPort }
   }
 
   const standaloneDir = resolveStandaloneDir()
@@ -317,16 +632,13 @@ async function startEmbeddedServer(storage) {
 
   const port = await resolveServerPort()
   const siteUrl = `http://${HOSTNAME}:${port}`
+  const bootId = process.env.WOWMEDIA_BOOT_ID || crypto.randomUUID()
   const logStream = fs.createWriteStream(storage.logPath, { flags: 'a' })
   logStream.write(`\n--- Inicio WOWMEDIA LIVE (${new Date().toISOString()}) en ${siteUrl} ---\n`)
 
   const env = { ...process.env }
   // Evitar heredar flags de depuración incompatibles cuando ELECTRON_RUN_AS_NODE está activo
   delete env.NODE_OPTIONS
-
-  // Token interno para que el worker TikTok pueda hacer push al servidor Next.js
-  internalToken = crypto.randomBytes(24).toString('hex')
-  const ctrlPort = await startControlServer(internalToken)
 
   const recentLogs = []
   const pushLog = (chunk) => {
@@ -350,6 +662,7 @@ async function startEmbeddedServer(storage) {
       WOWMEDIA_MEDIA_DIR: storage.mediaDir,
       WOWMEDIA_SITE_URL: siteUrl,
       PAYLOAD_SECRET: storage.payloadSecret,
+      WOWMEDIA_BOOT_ID: bootId,
       WOWMEDIA_INTERNAL_TOKEN: internalToken,
       WOWMEDIA_ELECTRON_CTRL_PORT: String(ctrlPort),
     },
@@ -364,7 +677,7 @@ async function startEmbeddedServer(storage) {
   })
 
   await waitForServerReady(siteUrl, child, recentLogs)
-  return { siteUrl, port: String(port) }
+  return { siteUrl, port: String(port), ctrlPort }
 }
 
 function stopEmbeddedServer() {
@@ -534,18 +847,10 @@ app.whenReady().then(async () => {
     if (!isQuitting && !win.isDestroyed()) {
       await win.loadURL(siteUrl)
     }
-    // Iniciar el worker TikTok una vez el servidor Next.js está listo
+    // Iniciar el worker TikTok y el túnel HTTPS para TikTok Studio una vez el servidor está listo
     startTikTokWorker(siteUrl, internalToken)
-    console.log(`[TikTok] Worker y servidor de control activos`)
-
-    // En modo dev el servidor Next.js ya corría sin WOWMEDIA_ELECTRON_CTRL_PORT.
-    // Escribirlo en userData para que el conector lo descubra en la siguiente petición.
-    if (process.env.WOWMEDIA_DEV_URL) {
-      try {
-        const ctrlFile = path.join(app.getPath('userData'), 'ctrl-port.txt')
-        fs.writeFileSync(ctrlFile, String(ctrlPort))
-      } catch { /* ignorar */ }
-    }
+    void startTikTokStudioTunnel(siteUrl, storage)
+    console.log(`[TikTok] Worker, servidor de control y túnel HTTPS activos`)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     dialog.showErrorBox(
@@ -559,8 +864,16 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   isQuitting = true
+  stopTikTokStudioTunnel(false)
   stopTikTokWorker()
   stopEmbeddedServer()
+  try {
+    const userDataDir = app.getPath('userData')
+    fs.rmSync(path.join(userDataDir, 'ctrl-port.txt'), { force: true })
+    fs.rmSync(path.join(userDataDir, 'ctrl-token.txt'), { force: true })
+  } catch {
+    // Ignorar
+  }
 })
 
 app.on('window-all-closed', () => {

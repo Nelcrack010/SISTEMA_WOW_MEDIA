@@ -126,6 +126,7 @@ export function ActivationsLiveOverlay({
       <header className="tt-act-header">
         <div className="tt-act-title-group">
           <span className={`tt-live-dot status-${timer.status}`} />
+          <Icon name="sparkles" size={13} />
           <div className="tt-act-title-text">
             <strong>ACTIVACIONES · RONDA {timer.round}</strong>
             <small>
@@ -170,13 +171,19 @@ export function ActivationsLiveOverlay({
             const rowContent = (
               <>
                 <span className={`tt-rank-badge rank-${rank <= 3 ? rank : 'other'}`}>
-                  {rank === 1 ? <Icon name="trophy" size={12} /> : rank}
+                  {rank === 1 ? (
+                    <Icon name="crown" size={11} />
+                  ) : rank <= 3 ? (
+                    <Icon name="medal" size={10} />
+                  ) : (
+                    rank
+                  )}
                 </span>
 
                 <div className="tt-avatar-wrap">
-                  <Avatar person={p} size={42} />
+                  <Avatar person={p} size={30} />
                   <span className="tt-gift-mini" title={p.gift}>
-                    <GiftBadgeIcon name={p.gift} iconUrl={giftIconUrl} size={18} />
+                    <GiftBadgeIcon name={p.gift} iconUrl={giftIconUrl} size={14} />
                   </span>
                 </div>
 
@@ -265,7 +272,7 @@ export function ActivationsLiveOverlay({
       {/* Pie opcional con MVP de la sala */}
       {obsCfg.showWinsMvp && (
         <footer className="tt-act-footer">
-          <Icon name="trophy" size={12} />
+          <Icon name="crown" size={11} />
           <span>
             TOP MVP: <strong>{topMvp.donor}</strong> · {topMvp.points.toLocaleString('es-CO')} pts
           </span>

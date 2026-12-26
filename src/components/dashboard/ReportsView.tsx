@@ -3,7 +3,7 @@
 import { useMemo, useState } from 'react'
 import { TIKTOK_ROOMS, computeReportsSummary } from '@/lib/wowmedia-defaults'
 import type { WowmediaLiveState } from '@/types/wowmedia'
-import { Button, Icon } from './ui'
+import { Button, Icon, copyTextToClipboard, useTikTokStudioTunnel } from './ui'
 
 /**
  * Vista de reportes filtrada por sala de TikTok, rango de días, exportación CSV/PDF y ranking público.
@@ -14,6 +14,8 @@ export function ReportsView({ state }: { state: WowmediaLiveState }) {
   const [selectedDays, setSelectedDays] = useState<7 | 30 | 90>(7)
   const [appliedDays, setAppliedDays] = useState<7 | 30 | 90>(7)
   const [copiedCode, setCopiedCode] = useState(false)
+  const [copiedPublicLink, setCopiedPublicLink] = useState(false)
+  const { tunnel } = useTikTokStudioTunnel()
 
   const summary = useMemo(
     () => computeReportsSummary(state, appliedRoom, appliedDays),
@@ -83,9 +85,21 @@ export function ReportsView({ state }: { state: WowmediaLiveState }) {
   }
 
   function copyRankingCode() {
-    void navigator.clipboard?.writeText(state.rankingCode)
+    void copyTextToClipboard(state.rankingCode)
     setCopiedCode(true)
     window.setTimeout(() => setCopiedCode(false), 1800)
+  }
+
+  function copyPublicRankingUrl() {
+    const path = `/ranking/${state.rankingCode}`
+    const fullUrl = tunnel.publicUrl
+      ? `${tunnel.publicUrl.replace(/\/+$/, '')}${path}`
+      : typeof window !== 'undefined'
+        ? `${window.location.origin}${path}`
+        : path
+    void copyTextToClipboard(fullUrl)
+    setCopiedPublicLink(true)
+    window.setTimeout(() => setCopiedPublicLink(false), 1800)
   }
 
   const top3 = summary.topCreators
@@ -282,14 +296,25 @@ export function ReportsView({ state }: { state: WowmediaLiveState }) {
             </button>
           </div>
           <p>Comparte el código o abre el enlace para consultar la clasificación actual sin iniciar sesión.</p>
-          <a
-            className="btn btn-default"
-            href={`/ranking/${state.rankingCode}`}
-            target="_blank"
-            rel="noreferrer"
-          >
-            <Icon name="link" size={15} /> Abrir vista pública
-          </a>
+          <div className="public-ranking-actions">
+            <a
+              className="btn btn-default"
+              href={`/ranking/${state.rankingCode}`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              <Icon name="link" size={15} /> Abrir vista pública
+            </a>
+            {tunnel.publicUrl && (
+              <Button
+                tone={copiedPublicLink ? 'primary' : 'default'}
+                icon={copiedPublicLink ? 'check' : 'copy'}
+                onClick={copyPublicRankingUrl}
+              >
+                {copiedPublicLink ? 'URL HTTPS copiada' : 'Copiar enlace HTTPS'}
+              </Button>
+            )}
+          </div>
         </section>
       </div>
 

@@ -1,11 +1,25 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { EVENT_NAMES, formatClock, parseClockToSeconds } from '@/lib/wowmedia-defaults'
-import type { EventConfigItem, EventName, Participant, WowmediaLiveState } from '@/types/wowmedia'
+import {
+  DEFAULT_TEAM_NAMES,
+  EVENT_NAMES,
+  formatClock,
+  getTeamNames,
+  parseClockToSeconds,
+} from '@/lib/wowmedia-defaults'
+import type { EventConfigItem, EventName, Participant, TeamId, WowmediaLiveState } from '@/types/wowmedia'
 import type { TikTokProfilePreview } from './TikTokConnector'
 import { Avatar, Button, GiftBadgeIcon, Icon, resolveGiftIconUrl } from './ui'
 
+const EVENT_ICONS: Record<EventName, 'sparkles' | 'swords' | 'users' | 'shield' | 'target' | 'flame'> = {
+  Activaciones: 'sparkles',
+  VS: 'swords',
+  'Multi PK': 'users',
+  Equipos: 'shield',
+  Metas: 'target',
+  'Papa Quemada': 'flame',
+}
 /**
  * Vista de preparación y configuración por dinámica con edición de tiempos, reglas y participantes.
  */
@@ -178,10 +192,7 @@ export function ConfigurationView({
               key={name}
             >
               <span className="preset-icon">
-                <Icon
-                  name={name === 'Metas' ? 'report' : name === 'Papa Quemada' ? 'clock' : 'trophy'}
-                  size={17}
-                />
+                <Icon name={EVENT_ICONS[name]} size={17} />
               </span>
               <span>
                 <strong>{name}</strong>
@@ -543,6 +554,36 @@ export function ConfigurationView({
                       }
                     />
                   </label>
+                  {(['rosa', 'azul', 'morado'] as TeamId[]).slice(0, cfg.teamCount).map((tid, idx) => {
+                    const currentNames = getTeamNames(cfg)
+                    return (
+                      <label key={tid}>
+                        <span>Nombre del grupo {idx + 1}</span>
+                        <input
+                          value={cfg.teamNames?.[tid] ?? currentNames[tid]}
+                          placeholder={DEFAULT_TEAM_NAMES[tid]}
+                          onChange={(e) =>
+                            onUpdateConfig('Equipos', {
+                              teamNames: {
+                                ...currentNames,
+                                [tid]: e.target.value,
+                              },
+                            })
+                          }
+                          onBlur={(e) => {
+                            if (!e.target.value.trim()) {
+                              onUpdateConfig('Equipos', {
+                                teamNames: {
+                                  ...currentNames,
+                                  [tid]: DEFAULT_TEAM_NAMES[tid],
+                                },
+                              })
+                            }
+                          }}
+                        />
+                      </label>
+                    )
+                  })}
                 </>
               )}
 

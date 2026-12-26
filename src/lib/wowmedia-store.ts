@@ -3,15 +3,40 @@ import 'server-only'
 import { getPayloadClient } from '@/lib/payload'
 import {
   addToEventScores,
+  buildParticipantBreakdown,
   createInitialLiveState,
   createInitialRooms,
+  formatClock,
 } from '@/lib/wowmedia-defaults'
-import type { GiftEvent, Participant, RoomInfo, WowmediaLiveState } from '@/types/wowmedia'
+import type {
+  EventMechanicsState,
+  EventName,
+  EventTimerState,
+  GiftEvent,
+  Participant,
+  RoomInfo,
+  SessionReportRecord,
+  WowmediaLiveState,
+} from '@/types/wowmedia'
 
 const LIVE_STATE_KEY = 'wowmedia:live-state'
+const BOOT_ID_KEY = 'wowmedia:last-boot-id'
 
 const globalLockRef = globalThis as typeof globalThis & {
   __wowmediaStateWriteQueue?: Promise<void>
+  __wowmediaProcessBootId?: string
+  __wowmediaBootResetDoneFor?: string
+  __wowmediaBootResetPromise?: Promise<void>
+}
+
+function getCurrentBootId(): string {
+  if (process.env.WOWMEDIA_BOOT_ID) {
+    return process.env.WOWMEDIA_BOOT_ID
+  }
+  if (!globalLockRef.__wowmediaProcessBootId) {
+    globalLockRef.__wowmediaProcessBootId = `proc-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  }
+  return globalLockRef.__wowmediaProcessBootId
 }
 
 /**
@@ -78,13 +103,48 @@ function normalizeLiveState(raw: Partial<WowmediaLiveState> | null): WowmediaLiv
   const rooms: RoomInfo[] =
     Array.isArray(raw.rooms) && raw.rooms.length > 0 ? raw.rooms : defaultRooms
 
+  // Combinar configuraciones por dinámica conservando nuevos campos como teamNames
+  const normalizedConfigs = Object.fromEntries(
+    Object.entries(defaults.configs).map(([event, defCfg]) => {
+      const savedCfg = raw.configs?.[event as EventName]
+      return [
+        event,
+        {
+          ...defCfg,
+          ...(savedCfg ?? {}),
+          teamNames: {
+            ...(defCfg.teamNames ?? { rosa: 'Equipo Rosa', azul: 'Equipo Azul', morado: 'Equipo Morado' }),
+            ...(savedCfg?.teamNames ?? {}),
+          },
+        },
+      ]
+    }),
+  ) as WowmediaLiveState['configs']
+
+  // Integrar nuevos iconos activadores de 1 punto en catálogos ya existentes sin duplicar ni pisar cambios del usuario
+  const baseCatalog =
+    Array.isArray(raw.giftCatalog) && raw.giftCatalog.length > 0
+      ? [...raw.giftCatalog]
+      : [...defaults.giftCatalog]
+  const normKey = (name: string) =>
+    name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim()
+  const existingKeys = new Set(baseCatalog.map((g) => normKey(g.name)))
+  let nextCatId = Math.max(0, ...baseCatalog.map((g) => g.id)) + 1
+  for (const defItem of defaults.giftCatalog) {
+    const k = normKey(defItem.name)
+    if (!existingKeys.has(k)) {
+      baseCatalog.push({ ...defItem, id: nextCatId++ })
+      existingKeys.add(k)
+    }
+  }
+
   return {
     ...defaults,
     ...raw,
     rooms,
     timers: { ...defaults.timers, ...(raw.timers ?? {}) },
     mechanics: { ...defaults.mechanics, ...(raw.mechanics ?? {}) },
-    configs: { ...defaults.configs, ...(raw.configs ?? {}) },
+    configs: normalizedConfigs,
     obsWidgets: { ...defaults.obsWidgets, ...(raw.obsWidgets ?? {}) },
     vs: { ...defaults.vs, ...(raw.vs ?? {}) },
     goals: { ...defaults.goals, ...(raw.goals ?? {}) },
@@ -92,10 +152,7 @@ function normalizeLiveState(raw: Partial<WowmediaLiveState> | null): WowmediaLiv
     participants,
     eventScores:
       raw.eventScores && typeof raw.eventScores === 'object' ? raw.eventScores : {},
-    giftCatalog:
-      Array.isArray(raw.giftCatalog) && raw.giftCatalog.length > 0
-        ? raw.giftCatalog
-        : defaults.giftCatalog,
+    giftCatalog: baseCatalog,
     giftEvents: Array.isArray(raw.giftEvents) ? raw.giftEvents : defaults.giftEvents,
     sessions: Array.isArray(raw.sessions) ? raw.sessions : defaults.sessions,
     collectionHistory: Array.isArray(raw.collectionHistory)
@@ -237,10 +294,247 @@ function mergeNewerServerTikTokEvents(
 }
 
 /**
+ * Detecta si el estado almacenado corresponde únicamente a la semilla demo heredada sin actividad real.
+ */
+function isLegacyDemoSeedOnly(state: WowmediaLiveState): boolean {
+  const history = state.collectionHistory ?? []
+  const hasOnlySeedHistory =
+    history.length > 0 && history.every((entry) => entry.id.startsWith('hist-seed-'))
+  const hasSeedGifts =
+    state.giftEvents.length === 5 &&
+    state.giftEvents[0]?.donor === '@soyluis_27' &&
+    state.giftEvents[0]?.points === 29999
+  return hasOnlySeedHistory && hasSeedGifts && state.sessions.length === 0
+}
+
+/**
+ * Comprueba si dos desgloses por participante tienen exactamente los mismos puntajes.
+ */
+function hasSameBreakdown(
+  a: SessionReportRecord['participantBreakdown'],
+  b: SessionReportRecord['participantBreakdown'],
+): boolean {
+  if (!a || !b || a.length !== b.length) return false
+  return a.every((row, idx) => row.id === b[idx].id && row.score === b[idx].score)
+}
+
+/**
+ * Archiva puntajes pendientes de la sesión anterior en el historial y reinicia todos los puntos a 0
+ * para iniciar como un nuevo día al abrir el programa.
+ */
+export function resetStateForProgramStartup(current: WowmediaLiveState): WowmediaLiveState {
+  const syncedRooms = syncActiveRoomParticipants(current.rooms, current.room, current.participants)
+  const legacyDemo = isLegacyDemoSeedOnly(current)
+  const now = new Date()
+  const dateLabelPrefix = now.toLocaleDateString('es-CO', {
+    day: '2-digit',
+    month: '2-digit',
+  })
+  const timeLabel = now.toLocaleTimeString('es-CO', {
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+
+  let nextSessions = [...(current.sessions ?? [])]
+
+  if (!legacyDemo) {
+    // Respaldar automáticamente cualquier sala que haya quedado con puntos > 0 antes de reiniciar
+    const archivedSessions: SessionReportRecord[] = []
+    syncedRooms.forEach((room, idx) => {
+      const activePlayers = room.participants.filter((p) => p.active || p.score > 0)
+      const totalDiamonds = activePlayers.reduce((sum, p) => sum + (p.score || 0), 0)
+      if (totalDiamonds <= 0) return
+
+      const breakdown = buildParticipantBreakdown(room.participants)
+      const latestForRoom = nextSessions.find(
+        (s) => s.room.toLowerCase() === room.handle.toLowerCase(),
+      )
+      if (
+        latestForRoom &&
+        latestForRoom.diamonds === totalDiamonds &&
+        hasSameBreakdown(latestForRoom.participantBreakdown, breakdown)
+      ) {
+        return
+      }
+
+      const sorted = [...activePlayers].sort((a, b) => b.score - a.score)
+      const unassignedCount = current.giftEvents.filter(
+        (g) =>
+          g.participantId === 0 &&
+          (!g.room || g.room.toLowerCase() === room.handle.toLowerCase()),
+      ).length
+
+      archivedSessions.push({
+        id: `ses-startup-${Date.now()}-${idx}`,
+        dateLabel: `Cierre ${dateLabelPrefix} ${timeLabel}`,
+        room: room.handle,
+        mode: 'Activaciones',
+        durationLabel:
+          current.sessionSeconds > 0 ? formatClock(current.sessionSeconds, true) : 'Sin límite',
+        diamonds: totalDiamonds,
+        winner: sorted[0]?.name ?? 'Sin ganadora',
+        status: 'Respaldo',
+        unassignedCount,
+        eventsCount: current.totalEventsCount,
+        reason: 'Guardado automático al iniciar nuevo día',
+        participantBreakdown: breakdown,
+      })
+    })
+
+    if (archivedSessions.length > 0) {
+      nextSessions = [...archivedSessions, ...nextSessions].slice(0, 60)
+    }
+  }
+
+  const resetRooms: RoomInfo[] = syncedRooms.map((room) => {
+    let firstActiveAssigned = false
+    const resetMembers: Participant[] = room.participants.map((p) => {
+      const isTurn = p.active && !firstActiveAssigned
+      if (isTurn) firstActiveAssigned = true
+      return {
+        ...p,
+        score: 0,
+        wins: 0,
+        potatoStatus: isTurn ? 'turno' : 'espera',
+      }
+    })
+    return {
+      ...room,
+      isLive: false,
+      participants: resetMembers,
+    }
+  })
+
+  const activeRoomObj =
+    resetRooms.find((r) => r.handle.toLowerCase() === current.room.toLowerCase()) ?? resetRooms[0]
+  const resetActiveParticipants = activeRoomObj ? activeRoomObj.participants : []
+  const activeIds = resetActiveParticipants.filter((p) => p.active).map((p) => p.id)
+
+  const resetTimers = Object.fromEntries(
+    Object.entries(current.timers).map(([event, timer]) => {
+      const dur = current.configs[event as EventName]?.durationSeconds ?? timer.durationSeconds
+      return [
+        event,
+        {
+          durationSeconds: dur,
+          remainingSeconds: dur,
+          status: 'idle',
+          round: 1,
+        } satisfies EventTimerState,
+      ]
+    }),
+  ) as Record<EventName, EventTimerState>
+
+  const resetMechanics = Object.fromEntries(
+    Object.entries(current.mechanics).map(([event, mech]) => [
+      event,
+      {
+        ...mech,
+        fog: false,
+        frozen: false,
+        frozenScores: {},
+        multiplierActive: false,
+        multiplierSecondsLeft: 0,
+        multiplierGiftProgress: 0,
+      } satisfies EventMechanicsState,
+    ]),
+  ) as Record<EventName, EventMechanicsState>
+
+  return normalizeLiveState({
+    ...current,
+    version: (current.version ?? 0) + 1,
+    updatedAt: now.toISOString(),
+    connected: false,
+    sessionSeconds: 0,
+    totalEventsCount: 0,
+    rooms: resetRooms,
+    participants: resetActiveParticipants,
+    eventScores: {},
+    giftEvents: [],
+    timers: resetTimers,
+    mechanics: resetMechanics,
+    vs: {
+      ...current.vs,
+      leftParticipantId: activeIds.includes(current.vs.leftParticipantId)
+        ? current.vs.leftParticipantId
+        : (activeIds[0] ?? 0),
+      rightParticipantId:
+        activeIds.includes(current.vs.rightParticipantId) &&
+        current.vs.rightParticipantId !== current.vs.leftParticipantId
+          ? current.vs.rightParticipantId
+          : (activeIds.find((id) => id !== current.vs.leftParticipantId) ?? 0),
+      revanchasCount: 0,
+    },
+    goals: {
+      ...current.goals,
+      representativeId: activeIds.includes(current.goals.representativeId)
+        ? current.goals.representativeId
+        : (activeIds[0] ?? 1),
+      scenarioLevel: 1,
+      extraTimeAddedSeconds: 0,
+    },
+    potato: {
+      currentTurnParticipantId: activeIds[0] ?? 1,
+      currentRound: 1,
+      roundGoal: current.configs['Papa Quemada']?.potatoStepGoal ?? 30,
+      turnScore: 0,
+      championParticipantId: null,
+    },
+    sessions: nextSessions,
+    collectionHistory: legacyDemo ? [] : current.collectionHistory,
+  })
+}
+
+/**
+ * Ejecuta una sola vez por arranque del programa el reinicio automático de puntos de un nuevo día,
+ * preservando salas, cuentas, configuraciones y respaldando puntos previos en el historial.
+ */
+export async function ensureStartupReset(): Promise<void> {
+  if (process.env.NEXT_PHASE === 'phase-production-build') return
+
+  const bootId = getCurrentBootId()
+  if (globalLockRef.__wowmediaBootResetDoneFor === bootId) return
+
+  if (!globalLockRef.__wowmediaBootResetPromise) {
+    globalLockRef.__wowmediaBootResetPromise = withStateWriteLock(async () => {
+      if (globalLockRef.__wowmediaBootResetDoneFor === bootId) return
+
+      const payload = await getPayloadClient()
+      const lastBootId = await payload.kv.get<string>(BOOT_ID_KEY)
+      if (lastBootId === bootId) {
+        globalLockRef.__wowmediaBootResetDoneFor = bootId
+        return
+      }
+
+      const stored = await payload.kv.get<Partial<WowmediaLiveState>>(LIVE_STATE_KEY)
+      if (!stored) {
+        const initial = createInitialLiveState()
+        await payload.kv.set(LIVE_STATE_KEY, initial)
+        await payload.kv.set(BOOT_ID_KEY, bootId)
+        globalLockRef.__wowmediaBootResetDoneFor = bootId
+        return
+      }
+
+      const current = normalizeLiveState(stored)
+      const reset = resetStateForProgramStartup(current)
+      await payload.kv.set(LIVE_STATE_KEY, reset)
+      await payload.kv.set(BOOT_ID_KEY, bootId)
+      globalLockRef.__wowmediaBootResetDoneFor = bootId
+    }).catch((err) => {
+      globalLockRef.__wowmediaBootResetPromise = undefined
+      throw err
+    })
+  }
+
+  return globalLockRef.__wowmediaBootResetPromise
+}
+
+/**
  * Lee el estado operativo en vivo desde SQLite (tabla payload_kv).
  */
 export async function getLiveState(): Promise<WowmediaLiveState> {
   try {
+    await ensureStartupReset()
     const payload = await getPayloadClient()
     const stored = await payload.kv.get<Partial<WowmediaLiveState>>(LIVE_STATE_KEY)
     if (!stored) {
@@ -269,6 +563,7 @@ export async function getLiveState(): Promise<WowmediaLiveState> {
 export async function updateLiveState(
   updater: (current: WowmediaLiveState) => WowmediaLiveState | null,
 ): Promise<WowmediaLiveState> {
+  await ensureStartupReset()
   return withStateWriteLock(async () => {
     const payload = await getPayloadClient()
     const stored = await payload.kv.get<Partial<WowmediaLiveState>>(LIVE_STATE_KEY)
@@ -297,6 +592,7 @@ export async function updateLiveState(
  * preservando eventos nuevos recibidos en el servidor y avanzando la versión monotónicamente.
  */
 export async function saveLiveState(nextState: WowmediaLiveState): Promise<WowmediaLiveState> {
+  await ensureStartupReset()
   return withStateWriteLock(async () => {
     const payload = await getPayloadClient()
     const storedRaw = await payload.kv.get<Partial<WowmediaLiveState>>(LIVE_STATE_KEY)

@@ -1,4 +1,5 @@
 import { spawn } from 'child_process'
+import crypto from 'crypto'
 import http from 'http'
 import path from 'path'
 import { fileURLToPath } from 'url'
@@ -42,6 +43,8 @@ async function main() {
 
   const nextBin = path.join(projectRoot, 'node_modules', 'next', 'dist', 'bin', 'next')
   const mergedNodeOptions = [process.env.NODE_OPTIONS, '--no-deprecation'].filter(Boolean).join(' ')
+  const bootId = crypto.randomUUID()
+  const internalToken = crypto.randomBytes(24).toString('hex')
 
   const nextProc = spawn(
     process.execPath,
@@ -52,6 +55,8 @@ async function main() {
       env: {
         ...process.env,
         NODE_OPTIONS: mergedNodeOptions,
+        WOWMEDIA_BOOT_ID: bootId,
+        WOWMEDIA_INTERNAL_TOKEN: internalToken,
       },
     },
   )
@@ -73,6 +78,8 @@ async function main() {
     env: {
       ...process.env,
       WOWMEDIA_DEV_URL: DEV_URL,
+      WOWMEDIA_BOOT_ID: bootId,
+      WOWMEDIA_INTERNAL_TOKEN: internalToken,
     },
   })
 

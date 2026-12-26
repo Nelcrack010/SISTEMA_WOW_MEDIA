@@ -102,29 +102,52 @@ export function getTikTokConnectorStatus(): TikTokConnectorStatus {
   return { ...getStore().status }
 }
 
-function resolveElectronCtrlPort(): string | null {
+export function resolveElectronUserDataDirs(): string[] {
+  const appName = 'WOWMEDIA LIVE'
+  const dirs: string[] = []
+  if (process.platform === 'win32') {
+    const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming')
+    dirs.push(path.join(appData, appName))
+  } else if (process.platform === 'darwin') {
+    dirs.push(path.join(os.homedir(), 'Library', 'Application Support', appName))
+  } else {
+    const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config')
+    dirs.push(path.join(xdgConfig, appName))
+  }
+  return dirs
+}
+
+export function resolveElectronCtrlPort(): string | null {
   if (process.env.WOWMEDIA_ELECTRON_CTRL_PORT) {
     return process.env.WOWMEDIA_ELECTRON_CTRL_PORT
   }
 
-  // Fallback multiplataforma (Windows, Linux y macOS) para encontrar ctrl-port.txt
-  const appName = 'WOWMEDIA LIVE'
-  const candidates: string[] = []
-  if (process.platform === 'win32') {
-    const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming')
-    candidates.push(path.join(appData, appName, 'ctrl-port.txt'))
-  } else if (process.platform === 'darwin') {
-    candidates.push(path.join(os.homedir(), 'Library', 'Application Support', appName, 'ctrl-port.txt'))
-  } else {
-    const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config')
-    candidates.push(path.join(xdgConfig, appName, 'ctrl-port.txt'))
-  }
-
-  for (const filePath of candidates) {
+  for (const dir of resolveElectronUserDataDirs()) {
+    const filePath = path.join(dir, 'ctrl-port.txt')
     try {
       if (fs.existsSync(filePath)) {
         const val = fs.readFileSync(filePath, 'utf8').trim()
         if (val && /^\d+$/.test(val)) return val
+      }
+    } catch {
+      // Continuar con el siguiente candidato
+    }
+  }
+
+  return null
+}
+
+export function resolveElectronInternalToken(): string | null {
+  if (process.env.WOWMEDIA_INTERNAL_TOKEN) {
+    return process.env.WOWMEDIA_INTERNAL_TOKEN
+  }
+
+  for (const dir of resolveElectronUserDataDirs()) {
+    const filePath = path.join(dir, 'ctrl-token.txt')
+    try {
+      if (fs.existsSync(filePath)) {
+        const val = fs.readFileSync(filePath, 'utf8').trim()
+        if (val.length >= 16) return val
       }
     } catch {
       // Continuar con el siguiente candidato
@@ -321,7 +344,7 @@ async function disconnectDirectTikTok(): Promise<void> {
  */
 export function sendTikTokConnectorCommand(cmd: TikTokWorkerCommand): void {
   const ctrlPort = resolveElectronCtrlPort()
-  const internalToken = process.env.WOWMEDIA_INTERNAL_TOKEN
+  const internalToken = resolveElectronInternalToken()
 
   if (!ctrlPort) {
     if (cmd.type === 'connect') {
@@ -420,6 +443,7 @@ export async function applyTikTokEvent(event: TikTokWorkerEvent): Promise<void> 
             room: existingRoom?.handle ?? targetHandle,
             rooms: nextRooms,
             participants: nextParticipants,
+            eventScores: {},
             connected: true,
           }
         })

@@ -2,7 +2,109 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { Icon } from '@/components/dashboard/ui'
-import type { EventMechanicsState, EventTimerState, Participant } from '@/types/wowmedia'
+import { getObsVisibleScore, getParticipantEventScore } from '@/lib/wowmedia-defaults'
+import type {
+  EventMechanicsState,
+  EventName,
+  EventTimerState,
+  ObsWidgetConfig,
+  Participant,
+  WowmediaLiveState,
+} from '@/types/wowmedia'
+
+/**
+ * Calcula el puntaje visible en un overlay respetando la dinámica, modo operador y bloqueo/congelado.
+ */
+export function getOverlayDisplayScore(
+  state: Pick<WowmediaLiveState, 'eventScores'>,
+  event: EventName,
+  participant: Participant,
+  obsCfg: ObsWidgetConfig,
+  mech: EventMechanicsState,
+  operatorMode: boolean,
+): number {
+  const baseScore = getParticipantEventScore(state, event, participant)
+  if (operatorMode) return baseScore
+  return getObsVisibleScore(
+    participant,
+    obsCfg.enableFogFreeze ? mech : { ...mech, frozen: false },
+    baseScore,
+  )
+}
+
+/**
+ * Construye las clases CSS estándar del escenario transparente para cualquier dinámica TikTok/OBS.
+ */
+export function buildOverlayStageClasses({
+  variantClass,
+  obsCfg,
+  effectsEnabled,
+  fogActive,
+  frozenActive,
+  multiplierActive,
+  isCriticalCountdown,
+  isFinished,
+  timerStatus,
+  operatorMode,
+  extraClasses = [],
+}: {
+  variantClass?: string
+  obsCfg: ObsWidgetConfig
+  effectsEnabled: boolean
+  fogActive: boolean
+  frozenActive: boolean
+  multiplierActive: boolean
+  isCriticalCountdown: boolean
+  isFinished: boolean
+  timerStatus: EventTimerState['status']
+  operatorMode: boolean
+  extraClasses?: string[]
+}): string {
+  return [
+    'tt-activations-stage',
+    variantClass ?? '',
+    `obs-style-${obsCfg.style.toLowerCase()}`,
+    effectsEnabled ? 'fx-enabled' : 'fx-minimal',
+    fogActive ? 'fx-fog' : '',
+    frozenActive ? 'fx-frozen' : '',
+    multiplierActive ? 'fx-multiplier' : '',
+    isCriticalCountdown ? 'fx-critical' : '',
+    isFinished ? 'fx-finished' : '',
+    timerStatus === 'paused' ? 'fx-paused' : '',
+    operatorMode ? 'is-operator-preview' : 'is-obs-transparent',
+    ...extraClasses,
+  ]
+    .filter(Boolean)
+    .join(' ')
+}
+
+/**
+ * Devuelve el estilo de escala uniforme para OBS fullscreen o vista previa del panel.
+ */
+export function getOverlayScaleStyle(
+  scale: ObsWidgetConfig['scale'],
+  isFullscreenObs: boolean,
+  operatorMode: boolean,
+): React.CSSProperties | undefined {
+  const scaleFactor = operatorMode
+    ? 1
+    : isFullscreenObs
+      ? scale / 100
+      : Math.min(1, scale / 100)
+  if (scaleFactor === 1) return undefined
+  return {
+    transform: `scale(${scaleFactor})`,
+    transformOrigin: isFullscreenObs ? 'top center' : 'center center',
+  }
+}
+
+/**
+ * Formatea un @usuario respetando el ajuste de privacidad de nombres en OBS.
+ */
+export function formatOverlayHandle(user: string, hideNames: boolean): string {
+  if (hideNames) return '@oculto'
+  return user.startsWith('@') ? user : `@${user}`
+}
 
 // Partículas determinísticas para evitar discrepancias de hidratación SSR/CSR
 const SNOW_FLAKES = [

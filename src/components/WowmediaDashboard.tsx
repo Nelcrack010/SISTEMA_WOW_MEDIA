@@ -14,6 +14,8 @@ import {
   formatClock,
   getGiftBundleMultiplier,
   getParticipantEventScore,
+  getTeamNames,
+  pickUnusedActivationGift,
   resetEventScoreBoard,
 } from '@/lib/wowmedia-defaults'
 import type {
@@ -59,11 +61,11 @@ const TABS: { name: Tab; icon: IconName }[] = [
 
 const EVENT_ICONS: Record<EventName, IconName> = {
   Activaciones: 'sparkles',
-  VS: 'zap',
+  VS: 'swords',
   'Multi PK': 'users',
-  Equipos: 'trophy',
-  Metas: 'report',
-  'Papa Quemada': 'clock',
+  Equipos: 'shield',
+  Metas: 'target',
+  'Papa Quemada': 'flame',
 }
 
 /**
@@ -283,9 +285,17 @@ export default function WowmediaDashboard({
   function handleAssignParticipantGift(participantId: number, giftName: string, iconUrl?: string) {
     setState((prev) => ({
       ...prev,
-      participants: prev.participants.map((p) =>
-        p.id === participantId ? { ...p, gift: giftName, giftIconUrl: iconUrl ?? p.giftIconUrl } : p,
-      ),
+      participants: prev.participants.map((p) => {
+        if (p.id !== participantId) return p
+        const catalogIcon = prev.giftCatalog.find(
+          (g) => normalizeGiftKey(g.name) === normalizeGiftKey(giftName),
+        )?.iconUrl
+        return {
+          ...p,
+          gift: giftName,
+          giftIconUrl: iconUrl ?? catalogIcon,
+        }
+      }),
     }))
   }
 
@@ -339,11 +349,12 @@ export default function WowmediaDashboard({
         lastSavedJson.current = buildSyncFingerprint(saved)
         lastBgCheckpointRef.current = Date.now()
 
-        // Si el servidor fusionó regalos nuevos de TikTok durante el PUT, reflejarlos de inmediato
+        // Si el servidor fusionó regalos/likes nuevos de TikTok durante el PUT, reflejarlos de inmediato
         const latestLocal = stateRef.current
         if (
           saved.totalEventsCount > latestLocal.totalEventsCount ||
-          saved.giftEvents.length > latestLocal.giftEvents.length
+          saved.giftEvents.length > latestLocal.giftEvents.length ||
+          (saved.collectionHistory?.length ?? 0) > (latestLocal.collectionHistory?.length ?? 0)
         ) {
           skipNextPutRef.current = true
           setState((prev) => ({
@@ -354,6 +365,7 @@ export default function WowmediaDashboard({
             collectionHistory: saved.collectionHistory ?? prev.collectionHistory,
             totalEventsCount: Math.max(prev.totalEventsCount, saved.totalEventsCount),
             participants: saved.participants,
+            eventScores: saved.eventScores ?? prev.eventScores,
             rooms: saved.rooms ?? prev.rooms,
           }))
         }
@@ -510,6 +522,7 @@ export default function WowmediaDashboard({
             collectionHistory: remote.collectionHistory ?? prev.collectionHistory,
             totalEventsCount: Math.max(prev.totalEventsCount, remote.totalEventsCount),
             participants: remote.participants,
+            eventScores: remote.eventScores ?? prev.eventScores,
             rooms: remote.rooms ?? prev.rooms,
             mechanics: remote.mechanics ?? prev.mechanics,
             connected: remote.connected,
@@ -1243,12 +1256,55 @@ export default function WowmediaDashboard({
   }
 
   function handleToggleParticipant(id: number) {
-    setState((prev) => ({
-      ...prev,
-      participants: prev.participants.map((p) =>
-        p.id === id ? { ...p, active: !p.active } : p,
-      ),
-    }))
+    setState((prev) => {
+      const target = prev.participants.find((p) => p.id === id)
+      if (!target) return prev
+      const willActivate = !target.active
+      if (!willActivate) {
+        return {
+          ...prev,
+          participants: prev.participants.map((p) =>
+            p.id === id ? { ...p, active: false } : p,
+          ),
+        }
+      }
+
+      const conflictActive = prev.participants.some(
+        (p) =>
+          p.id !== id &&
+          p.active &&
+          normalizeGiftKey(p.gift) === normalizeGiftKey(target.gift),
+      )
+
+      if (!conflictActive) {
+        return {
+          ...prev,
+          participants: prev.participants.map((p) =>
+            p.id === id ? { ...p, active: true } : p,
+          ),
+        }
+      }
+
+      const picked = pickUnusedActivationGift(prev.participants, prev.giftCatalog, remoteGifts, id)
+      const nextCatalog = picked.newCatalogItem
+        ? [...prev.giftCatalog, picked.newCatalogItem]
+        : prev.giftCatalog
+
+      return {
+        ...prev,
+        giftCatalog: nextCatalog,
+        participants: prev.participants.map((p) =>
+          p.id === id
+            ? {
+                ...p,
+                active: true,
+                gift: picked.giftName,
+                giftIconUrl: picked.iconUrl,
+              }
+            : p,
+        ),
+      }
+    })
   }
 
   function handleAddParticipant(
@@ -1274,14 +1330,30 @@ export default function WowmediaDashboard({
         (p) => p.user.toLowerCase() === cleanHandle.toLowerCase(),
       )
       if (existing) {
+        const conflictActive = prev.participants.some(
+          (p) =>
+            p.id !== existing.id &&
+            p.active &&
+            normalizeGiftKey(p.gift) === normalizeGiftKey(existing.gift),
+        )
+        const picked = conflictActive
+          ? pickUnusedActivationGift(prev.participants, prev.giftCatalog, remoteGifts, existing.id)
+          : null
+        const nextCatalog = picked?.newCatalogItem
+          ? [...prev.giftCatalog, picked.newCatalogItem]
+          : prev.giftCatalog
+
         return {
           ...prev,
+          giftCatalog: nextCatalog,
           participants: prev.participants.map((p) =>
             p.id === existing.id
               ? {
                   ...p,
                   active: true,
                   name: customName || p.name,
+                  gift: picked ? picked.giftName : p.gift,
+                  giftIconUrl: picked ? picked.iconUrl : p.giftIconUrl,
                   avatarUrl: meta?.avatarUrl || p.avatarUrl,
                   verified: meta?.verified ?? p.verified,
                   tiktokLinked: Boolean(
@@ -1304,16 +1376,22 @@ export default function WowmediaDashboard({
           .replace(/[._-]+/g, ' ')
           .replace(/\b\w/g, (c) => c.toUpperCase()) ||
         `Talento ${id}`
+      const picked = pickUnusedActivationGift(prev.participants, prev.giftCatalog, remoteGifts)
+      const nextCatalog = picked.newCatalogItem
+        ? [...prev.giftCatalog, picked.newCatalogItem]
+        : prev.giftCatalog
 
       return {
         ...prev,
+        giftCatalog: nextCatalog,
         participants: [
           ...prev.participants,
           {
             id,
             name: derivedName,
             user: cleanHandle,
-            gift: prev.giftCatalog[0]?.name ?? 'Rosa',
+            gift: picked.giftName,
+            giftIconUrl: picked.iconUrl,
             score: 0,
             active: true,
             wins: 0,
@@ -1553,13 +1631,17 @@ export default function WowmediaDashboard({
       }
 
       const displayName = payload.name?.trim() || cleanHandle.replace(/^@+/, '')
+      const pickedHostGift = payload.addHostAsMember
+        ? pickUnusedActivationGift([], prev.giftCatalog, remoteGifts)
+        : null
       const initialMembers: Participant[] = payload.addHostAsMember
         ? [
             {
               id: 1,
               name: displayName,
               user: cleanHandle,
-              gift: prev.giftCatalog[0]?.name ?? 'Rosa',
+              gift: pickedHostGift?.giftName ?? 'Rosa',
+              giftIconUrl: pickedHostGift?.iconUrl,
               score: 0,
               active: true,
               wins: 0,
@@ -2917,6 +2999,16 @@ export default function WowmediaDashboard({
       {editingParticipants && (
         <ParticipantDrawer
           participants={state.participants}
+          teamNames={getTeamNames(state.configs.Equipos)}
+          teamCount={state.configs.Equipos.teamCount}
+          onUpdateTeamName={(teamId, nextName) =>
+            handleUpdateConfig('Equipos', {
+              teamNames: {
+                ...getTeamNames(state.configs.Equipos),
+                [teamId]: nextName,
+              },
+            })
+          }
           onClose={() => setEditingParticipants(false)}
           onToggle={handleToggleParticipant}
           onAdd={handleAddParticipant}
