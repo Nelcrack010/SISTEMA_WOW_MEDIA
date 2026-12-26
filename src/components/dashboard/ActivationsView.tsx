@@ -1,36 +1,33 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
-import { ActivationsLiveOverlay } from '@/components/obs/ActivationsLiveOverlay'
-import { computeTopMvp } from '@/lib/wowmedia-defaults'
-import type { EventName, Participant, TimerStatus, WowmediaLiveState } from '@/types/wowmedia'
+import { OBS_SLUGS } from '@/lib/wowmedia-defaults'
+import type { EventName, Participant, SessionReportRecord, WowmediaLiveState } from '@/types/wowmedia'
+import {
+  HistoryModal,
+  type RestoreManyRow,
+  type RestoreParticipantPayload,
+} from './HistoryModal'
 import {
   Avatar,
   Button,
-  EditableTimer,
   GiftBadgeIcon,
   Icon,
-  ObsUrl,
   TikTokLogo,
   resolveGiftIconUrl,
 } from './ui'
 
 /**
  * Vista operativa en vivo para la dinámica Activaciones:
- * - Filtrado real de regalos y MVP por sala.
- * - Popover modal de iconos reales de TikTok (sin recorte).
- * - Indicadores coherentes de Niebla, Congelados y Vista Previa.
+ * - Filtrado real de regalos por sala.
+ * - Popover modal de iconos reales de TikTok con su precio exacto en monedas.
+ * - Indicadores coherentes de Niebla, Congelados y Multiplicador.
  * - Controles rápidos (-100 / +100 / +500 / Ajuste), auto-asignación y reinicio de ronda.
  */
 export function ActivationsView({
   state,
   isActive,
   flashParticipantId,
-  simulation,
-  onStartSimulation,
-  onStopSimulation,
-  onSimulateBurst,
-  onSimulateTapTap,
   onAdjust,
   onQuickAdjust,
   onAssignParticipantGift,
@@ -43,11 +40,12 @@ export function ActivationsView({
   onEditParticipants,
   onOpenCatalog,
   onOpenRegisterGift,
+  onSaveSnapshot,
+  onRestoreSnapshot,
+  onRestoreParticipantScore,
+  onRestoreManyScores,
   onActivate,
   onAssignGift,
-  onUpdateTimerSeconds,
-  onUpdateDefaultDuration,
-  onTimerControl,
   onToggleFog,
   onToggleFreeze,
   onActivateMultiplier,
@@ -55,20 +53,6 @@ export function ActivationsView({
   state: WowmediaLiveState
   isActive: boolean
   flashParticipantId: number | null
-  simulation: {
-    active: boolean
-    speed: 'normal' | 'fast'
-    mode: 'direct' | 'mixed'
-    sentCount: number
-  }
-  onStartSimulation: (
-    speed: 'normal' | 'fast',
-    mode: 'direct' | 'mixed',
-    autoStartTimer?: boolean,
-  ) => void
-  onStopSimulation: () => void
-  onSimulateBurst: (count: number, mode: 'direct' | 'mixed') => void
-  onSimulateTapTap: () => void
   onAdjust: (p: Participant) => void
   onQuickAdjust: (participantId: number, delta: number) => void
   onAssignParticipantGift: (participantId: number, giftName: string, iconUrl?: string) => void
@@ -81,11 +65,12 @@ export function ActivationsView({
   onEditParticipants: () => void
   onOpenCatalog: () => void
   onOpenRegisterGift: () => void
+  onSaveSnapshot: (mode: EventName) => void
+  onRestoreSnapshot: (session: SessionReportRecord) => void
+  onRestoreParticipantScore: (payload: RestoreParticipantPayload) => void
+  onRestoreManyScores: (room: string, rows: RestoreManyRow[], sourceLabel: string) => void
   onActivate: () => void
   onAssignGift: (eventId: number, participantId: number) => void
-  onUpdateTimerSeconds: (event: EventName, nextRemaining: number, alsoDefault?: boolean) => void
-  onUpdateDefaultDuration: (event: EventName, nextDuration: number) => void
-  onTimerControl: (event: EventName, action: TimerStatus) => void
   onToggleFog: (event: EventName) => void
   onToggleFreeze: (event: EventName) => void
   onActivateMultiplier: (event: EventName) => void
@@ -95,26 +80,45 @@ export function ActivationsView({
   const [participantSearch, setParticipantSearch] = useState('')
   const [pickingGiftFor, setPickingGiftFor] = useState<Participant | null>(null)
   const [confirmReset, setConfirmReset] = useState(false)
-  const [showOverlayPreview, setShowOverlayPreview] = useState(false)
-  const [showSimModal, setShowSimModal] = useState(false)
-  const [simSpeed, setSimSpeed] = useState<'normal' | 'fast'>(simulation.speed)
-  const [simMode, setSimMode] = useState<'direct' | 'mixed'>(simulation.mode)
-  const [simAutoStartTimer, setSimAutoStartTimer] = useState(true)
-  const [simulateTikTokView, setSimulateTikTokView] = useState(false)
+  const [showHistoryModal, setShowHistoryModal] = useState(false)
+  const [copiedObsUrl, setCopiedObsUrl] = useState(false)
+
+  // Copia la URL de OBS de Activaciones para pegarla directamente en OBS / TikTok Live Studio
+  async function handleCopyObsUrl() {
+    const path = `/obs/${OBS_SLUGS.Activaciones}`
+    const url = typeof window !== 'undefined' ? `${window.location.origin}${path}` : path
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url)
+      } else {
+        const temp = document.createElement('textarea')
+        temp.value = url
+        temp.style.position = 'fixed'
+        temp.style.opacity = '0'
+        document.body.appendChild(temp)
+        temp.select()
+        document.execCommand('copy')
+        document.body.removeChild(temp)
+      }
+    } catch {
+      // Fallback silencioso si el navegador bloquea el portapapeles
+    }
+    setCopiedObsUrl(true)
+    window.setTimeout(() => setCopiedObsUrl(false), 1800)
+  }
 
   // Cerrar modales flotantes con la tecla Escape
   useEffect(() => {
-    if (!pickingGiftFor && !showOverlayPreview && !showSimModal) return
+    if (!pickingGiftFor && !showHistoryModal) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setPickingGiftFor(null)
-        setShowOverlayPreview(false)
-        setShowSimModal(false)
+        setShowHistoryModal(false)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [pickingGiftFor, showOverlayPreview, showSimModal])
+  }, [pickingGiftFor, showHistoryModal])
 
   const active = useMemo(
     () => state.participants.filter((p) => p.active).sort((a, b) => b.score - a.score),
@@ -161,14 +165,9 @@ export function ActivationsView({
 
   const timer = state.timers.Activaciones
   const mech = state.mechanics.Activaciones
-  const mvp = useMemo(() => computeTopMvp(roomEvents), [roomEvents])
   const multPct = Math.min(
     100,
     Math.round((mech.multiplierGiftProgress / Math.max(1, mech.multiplierTargetGifts)) * 100),
-  )
-  const timePct = Math.min(
-    100,
-    Math.max(0, Math.round((timer.remainingSeconds / Math.max(1, timer.durationSeconds)) * 100)),
   )
 
   const quickAddSmall = mech.multiplierActive ? 100 * mech.multiplierFactor : 100
@@ -183,17 +182,15 @@ export function ActivationsView({
           <p>Regalos, iconos de TikTok, podio y puntajes filtrados por sala en tiempo real.</p>
         </div>
         <div className="heading-actions">
-          {simulation.active ? (
-            <Button tone="danger" icon="pause" onClick={onStopSimulation}>
-              Simulando ({simulation.sentCount}) · Detener
-            </Button>
-          ) : (
-            <Button icon="play" onClick={() => setShowSimModal(true)}>
-              Probar envíos
-            </Button>
-          )}
-          <Button icon="monitor" onClick={() => setShowOverlayPreview(true)}>
-            Vista previa TikTok
+          <Button
+            tone={copiedObsUrl ? 'primary' : 'default'}
+            icon={copiedObsUrl ? 'check' : 'copy'}
+            onClick={() => void handleCopyObsUrl()}
+          >
+            {copiedObsUrl ? 'URL copiada' : 'Copiar URL OBS'}
+          </Button>
+          <Button icon="history" onClick={() => setShowHistoryModal(true)}>
+            Historial
           </Button>
           <Button icon="users" onClick={onEditParticipants}>
             Participantes ({active.length}/{state.participants.length})
@@ -218,50 +215,21 @@ export function ActivationsView({
         </div>
       </div>
 
-      <ObsUrl event="Activaciones" />
-
-      <section className="panel activations-timer-bar">
-        <div className="activations-timer-col">
-          <EditableTimer
-            label="TIEMPO DE ACTIVACIONES"
-            timer={timer}
-            variant="horizontal"
-            onUpdateSeconds={(sec, alsoDef) => onUpdateTimerSeconds('Activaciones', sec, alsoDef)}
-            onSaveDefaultDuration={(dur) => onUpdateDefaultDuration('Activaciones', dur)}
-          />
-          <div className="activations-progress-pair">
-            <div className="mini-progress-track" title={`Tiempo restante: ${timePct}%`}>
-              <span style={{ width: `${timePct}%` }} className={`time-fill status-${timer.status}`} />
-            </div>
-            <div className="mini-progress-track" title={`Multiplicador: ${mech.multiplierGiftProgress}/${mech.multiplierTargetGifts} regalos (${multPct}%)`}>
-              <span style={{ width: `${Math.max(2, multPct)}%` }} className="mult-fill" />
-            </div>
+      <section className="panel activations-timer-bar activations-mech-bar">
+        <div className="activations-mult-progress">
+          <span className="activations-mech-label">
+            MULTIPLICADOR x{mech.multiplierFactor} · {mech.multiplierGiftProgress}/
+            {mech.multiplierTargetGifts} regalos ({multPct}%)
+          </span>
+          <div
+            className="mini-progress-track"
+            title={`Multiplicador: ${mech.multiplierGiftProgress}/${mech.multiplierTargetGifts} regalos (${multPct}%)`}
+          >
+            <span style={{ width: `${Math.max(2, multPct)}%` }} className="mult-fill" />
           </div>
         </div>
 
         <div className="activations-timer-controls">
-          <Button disabled={!isActive} onClick={() => onTimerControl('Activaciones', 'idle')}>
-            Listo
-          </Button>
-          <Button
-            tone="primary"
-            icon="play"
-            disabled={!isActive || timer.status === 'running'}
-            onClick={() => onTimerControl('Activaciones', 'running')}
-          >
-            Iniciar
-          </Button>
-          <Button
-            icon="pause"
-            disabled={!isActive || timer.status !== 'running'}
-            onClick={() => onTimerControl('Activaciones', 'paused')}
-          >
-            Pausar
-          </Button>
-          <Button tone="danger" disabled={!isActive} onClick={() => onTimerControl('Activaciones', 'finished')}>
-            Terminar
-          </Button>
-          <span className="divider" />
           <button
             type="button"
             className={`mini-mech-btn mech-fog ${mech.fog ? 'enabled' : ''}`}
@@ -295,7 +263,7 @@ export function ActivationsView({
         <div className="activations-effect-strip">
           {!isActive && (
             <span className="effect-chip preview">
-              Vista previa — activa Activaciones para modificar puntajes o controlar el tiempo
+              Vista previa — activa Activaciones para modificar puntajes o activar efectos
             </span>
           )}
           {mech.multiplierActive && (
@@ -624,6 +592,7 @@ export function ActivationsView({
             <div className="gift-picker-modal-grid">
               {state.giftCatalog.map((g) => {
                 const isSelected = pickingGiftFor.gift === g.name
+                const coinPrice = g.diamonds && g.diamonds > 0 ? g.diamonds : g.points
                 return (
                   <button
                     type="button"
@@ -633,10 +602,13 @@ export function ActivationsView({
                       onAssignParticipantGift(pickingGiftFor.id, g.name, g.iconUrl)
                       setPickingGiftFor(null)
                     }}
-                    title={`${g.name} · ${g.points.toLocaleString('es-CO')} pts`}
+                    title={`${g.name} · ${coinPrice.toLocaleString('es-CO')} ${coinPrice === 1 ? 'moneda' : 'monedas'} TikTok`}
                   >
                     <GiftBadgeIcon name={g.name} iconUrl={g.iconUrl} size={38} />
                     <span>{g.name}</span>
+                    <small className="gift-picker-price">
+                      {coinPrice.toLocaleString('es-CO')} {coinPrice === 1 ? 'moneda' : 'monedas'}
+                    </small>
                   </button>
                 )
               })}
@@ -645,216 +617,17 @@ export function ActivationsView({
         </div>
       )}
 
-      {/* Modal bajo demanda para previsualizar el overlay vertical transparente de TikTok */}
-      {showOverlayPreview && (
-        <div className="modal-backdrop" onMouseDown={() => setShowOverlayPreview(false)}>
-          <div
-            className="overlay-preview-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Vista previa del overlay vertical para TikTok"
-            onMouseDown={(e) => e.stopPropagation()}
-          >
-            <div className="gift-picker-modal-head">
-              <div>
-                <span>OVERLAY TRANSPARENTE · {state.room}</span>
-                <h3>Vista previa vertical para TikTok Live</h3>
-              </div>
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={() => setShowOverlayPreview(false)}
-                aria-label="Cerrar vista previa"
-              >
-                <Icon name="x" size={16} />
-              </button>
-            </div>
-
-            <div className="overlay-preview-toolbar">
-              <small className="widget-mvp-note">
-                MVP sala: {mvp.donor} · {mvp.points.toLocaleString('es-CO')} pts
-              </small>
-              <div className="overlay-preview-actions">
-                <button
-                  type="button"
-                  className={`mini-mech-btn mech-fog ${mech.fog ? 'enabled' : ''}`}
-                  disabled={!isActive}
-                  onClick={() => onToggleFog('Activaciones')}
-                >
-                  <Icon name="fog" size={13} /> Niebla
-                </button>
-                <button
-                  type="button"
-                  className={`mini-mech-btn mech-freeze ${mech.frozen ? 'enabled' : ''}`}
-                  disabled={!isActive}
-                  onClick={() => onToggleFreeze('Activaciones')}
-                >
-                  <Icon name="snow" size={13} /> Congelados
-                </button>
-                <Button
-                  tone={mech.multiplierActive ? 'primary' : 'default'}
-                  icon="zap"
-                  disabled={!isActive}
-                  onClick={() => onActivateMultiplier('Activaciones')}
-                >
-                  {mech.multiplierActive
-                    ? `x${mech.multiplierFactor} (${mech.multiplierSecondsLeft}s)`
-                    : `x${mech.multiplierFactor}`}
-                </Button>
-                <button
-                  type="button"
-                  className={`btn btn-default ${simulateTikTokView ? 'is-tiktok' : ''}`}
-                  onClick={() => setSimulateTikTokView((v) => !v)}
-                >
-                  <Icon name="monitor" size={14} />
-                  {simulateTikTokView ? 'Modo operador' : 'Vista exacta TikTok'}
-                </button>
-                <Button
-                  icon="gift"
-                  onClick={() => onSimulateBurst(5, 'direct')}
-                >
-                  +5 envíos
-                </Button>
-                {simulation.active ? (
-                  <Button tone="danger" icon="pause" onClick={onStopSimulation}>
-                    Detener ({simulation.sentCount})
-                  </Button>
-                ) : (
-                  <Button
-                    tone="primary"
-                    icon="play"
-                    onClick={() => onStartSimulation(simSpeed, 'direct', true)}
-                  >
-                    Simular vivo
-                  </Button>
-                )}
-              </div>
-            </div>
-
-            <div className="activation-vertical-preview-stage modal-stage">
-              <ActivationsLiveOverlay
-                state={state}
-                operatorMode={!simulateTikTokView}
-                onSelectParticipant={
-                  isActive && !simulateTikTokView
-                    ? (p) => {
-                        setShowOverlayPreview(false)
-                        onAdjust(p)
-                      }
-                    : undefined
-                }
-              />
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal de pruebas en tiempo real para simular que empiezan a mandar regalos en Activaciones */}
-      {showSimModal && (
-        <div className="modal-backdrop" onMouseDown={() => setShowSimModal(false)}>
-          <div
-            className="sim-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Simulador de envíos en tiempo real en Activaciones"
-            onMouseDown={(e) => e.stopPropagation()}
-          >
-            <div className="gift-picker-modal-head">
-              <div>
-                <span>LABORATORIO EN VIVO · {state.room}</span>
-                <h3>Pruebas en tiempo real · Activaciones</h3>
-              </div>
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={() => setShowSimModal(false)}
-                aria-label="Cerrar simulador"
-              >
-                <Icon name="x" size={16} />
-              </button>
-            </div>
-
-            <p className="sim-modal-desc">
-              Simula que estás transmitiendo en <strong>Activaciones</strong> y la audiencia empieza
-              a enviar regalos y Tap-Tap. Todos los cambios impactan la tabla, el historial y tu URL
-              de TikTok (<code>/obs/activaciones-a84f</code>) en tiempo real.
-            </p>
-
-            <div className="sim-options-grid">
-              <label>
-                <span>Destino de los regalos simulados</span>
-                <select
-                  value={simMode}
-                  onChange={(e) => setSimMode(e.target.value as 'direct' | 'mixed')}
-                >
-                  <option value="direct">100% directo a participantes activos</option>
-                  <option value="mixed">Mixto (80% asignado · 20% sin vincular)</option>
-                </select>
-              </label>
-
-              <label>
-                <span>Frecuencia del flujo continuo</span>
-                <select
-                  value={simSpeed}
-                  onChange={(e) => setSimSpeed(e.target.value as 'normal' | 'fast')}
-                >
-                  <option value="normal">Normal (1 regalo cada 1.6s)</option>
-                  <option value="fast">Intenso (1 regalo cada 0.65s)</option>
-                </select>
-              </label>
-            </div>
-
-            <label className="timer-default-check sim-check-row">
-              <input
-                type="checkbox"
-                checked={simAutoStartTimer}
-                onChange={(e) => setSimAutoStartTimer(e.target.checked)}
-              />
-              <span>Activar Activaciones y poner el reloj en marcha automáticamente</span>
-            </label>
-
-            <div className="sim-burst-row">
-              <Button icon="gift" onClick={() => onSimulateBurst(5, simMode)}>
-                Ráfaga x5 regalos
-              </Button>
-              <Button icon="zap" onClick={() => onSimulateBurst(10, simMode)}>
-                Ráfaga x10 regalos
-              </Button>
-              <Button icon="sparkles" onClick={onSimulateTapTap}>
-                Simular Tap-Tap
-              </Button>
-            </div>
-
-            <div className="sim-footer-actions">
-              <Button
-                icon="monitor"
-                onClick={() => {
-                  setShowSimModal(false)
-                  setShowOverlayPreview(true)
-                }}
-              >
-                Abrir vista previa TikTok
-              </Button>
-
-              {simulation.active ? (
-                <Button tone="danger" icon="pause" onClick={onStopSimulation}>
-                  Detener ({simulation.sentCount} envíos)
-                </Button>
-              ) : (
-                <Button
-                  tone="primary"
-                  icon="play"
-                  onClick={() => {
-                    onStartSimulation(simSpeed, simMode, simAutoStartTimer)
-                    setShowSimModal(false)
-                  }}
-                >
-                  Iniciar envíos en tiempo real
-                </Button>
-              )}
-            </div>
-          </div>
-        </div>
+      {/* Modal reutilizable de historial de puntos */}
+      {showHistoryModal && (
+        <HistoryModal
+          state={state}
+          contextMode="Activaciones"
+          onClose={() => setShowHistoryModal(false)}
+          onSaveSnapshot={onSaveSnapshot}
+          onRestoreSnapshot={onRestoreSnapshot}
+          onRestoreParticipantScore={onRestoreParticipantScore}
+          onRestoreManyScores={onRestoreManyScores}
+        />
       )}
 
       {/* Modal de confirmación para iniciar nueva ronda de Activaciones */}

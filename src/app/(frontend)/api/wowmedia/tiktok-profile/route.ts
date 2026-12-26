@@ -42,12 +42,131 @@ function pickFirstUrl(value: unknown): string | undefined {
 }
 
 /**
+ * Recorre todos los candidatos posibles de avatar y devuelve la primera URL HTTP válida,
+ * evitando detenerse en objetos o arreglos vacíos.
+ */
+function pickFirstUrlFromList(...values: unknown[]): string | undefined {
+  for (const value of values) {
+    const hit = pickFirstUrl(value)
+    if (hit) return hit
+  }
+  return undefined
+}
+
+/**
+ * Decodifica entidades HTML básicas en atributos como og:image.
+ */
+function decodeHtmlAttr(raw: string): string {
+  return raw
+    .replaceAll('&amp;', '&')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#x2F;', '/')
+    .replaceAll('&#47;', '/')
+    .trim()
+}
+
+/**
+ * Extrae datos del usuario desde el JSON de __UNIVERSAL_DATA_FOR_REHYDRATION__, SIGI_STATE o meta og:image.
+ */
+function extractPageUserFromHtml(html: string, fallbackUsername: string): Partial<TikTokProfileResult> | null {
+  const universalMatch = html.match(
+    /<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([\s\S]*?)<\/script>/,
+  )
+  if (universalMatch?.[1]) {
+    try {
+      const data = JSON.parse(universalMatch[1]) as Record<string, unknown>
+      const defaultScope = data.__DEFAULT_SCOPE__ as Record<string, unknown> | undefined
+      const userDetail = defaultScope?.['webapp.user-detail'] as Record<string, unknown> | undefined
+      const userInfo = userDetail?.userInfo as Record<string, unknown> | undefined
+      const user = userInfo?.user as Record<string, unknown> | undefined
+      const stats = userInfo?.stats as Record<string, unknown> | undefined
+      if (user?.uniqueId || user?.nickname) {
+        return {
+          found: true,
+          username: String(user.uniqueId || fallbackUsername),
+          displayName: String(user.nickname || user.uniqueId || fallbackUsername),
+          avatarUrl: pickFirstUrlFromList(
+            user.avatarLarger,
+            user.avatarMedium,
+            user.avatarThumb,
+            user.avatar_larger,
+            user.avatar_medium,
+            user.avatar_thumb,
+          ),
+          verified: Boolean(user.verified),
+          followers: typeof stats?.followerCount === 'number' ? stats.followerCount : undefined,
+          signature: typeof user.signature === 'string' ? user.signature : undefined,
+          roomId: typeof user.roomId === 'string' && user.roomId !== '0' ? user.roomId : undefined,
+          isLive: typeof user.roomId === 'string' && user.roomId !== '' && user.roomId !== '0',
+          source: 'page',
+        }
+      }
+    } catch {
+      // Continuar con los demás extractores
+    }
+  }
+
+  const sigiMatch = html.match(/<script id="SIGI_STATE"[^>]*>([\s\S]*?)<\/script>/)
+  if (sigiMatch?.[1]) {
+    try {
+      const sigi = JSON.parse(sigiMatch[1]) as Record<string, unknown>
+      const userModule = sigi.UserModule as { users?: Record<string, Record<string, unknown>>; stats?: Record<string, Record<string, unknown>> } | undefined
+      const usersMap = userModule?.users ?? {}
+      const matchedKey =
+        Object.keys(usersMap).find((k) => k.toLowerCase() === fallbackUsername.toLowerCase()) ??
+        Object.keys(usersMap)[0]
+      const user = matchedKey ? usersMap[matchedKey] : undefined
+      const stats = matchedKey ? userModule?.stats?.[matchedKey] : undefined
+      if (user?.uniqueId || user?.nickname) {
+        return {
+          found: true,
+          username: String(user.uniqueId || fallbackUsername),
+          displayName: String(user.nickname || user.uniqueId || fallbackUsername),
+          avatarUrl: pickFirstUrlFromList(
+            user.avatarLarger,
+            user.avatarMedium,
+            user.avatarThumb,
+          ),
+          verified: Boolean(user.verified),
+          followers: typeof stats?.followerCount === 'number' ? stats.followerCount : undefined,
+          signature: typeof user.signature === 'string' ? user.signature : undefined,
+          roomId: typeof user.roomId === 'string' && user.roomId !== '0' ? user.roomId : undefined,
+          isLive: typeof user.roomId === 'string' && user.roomId !== '' && user.roomId !== '0',
+          source: 'page',
+        }
+      }
+    } catch {
+      // Continuar con og:image
+    }
+  }
+
+  const ogImageMatch =
+    html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i) ??
+    html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i) ??
+    html.match(/<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)["']/i)
+  if (ogImageMatch?.[1]) {
+    const candidate = decodeHtmlAttr(ogImageMatch[1])
+    if (candidate.startsWith('http') && !candidate.includes('tiktok_logo')) {
+      return {
+        found: true,
+        username: fallbackUsername,
+        displayName: fallbackUsername,
+        avatarUrl: candidate,
+        source: 'page',
+      }
+    }
+  }
+
+  return null
+}
+
+/**
  * Intenta obtener los datos públicos del perfil desde el HTML de TikTok.
  */
 async function fetchTikTokPageProfile(username: string): Promise<Partial<TikTokProfileResult> | null> {
   try {
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 5500)
+    const timer = setTimeout(() => controller.abort(), 7500)
     const res = await fetch(`https://www.tiktok.com/@${encodeURIComponent(username)}`, {
       headers: {
         'User-Agent': USER_AGENT,
@@ -61,35 +180,66 @@ async function fetchTikTokPageProfile(username: string): Promise<Partial<TikTokP
     if (!res.ok) return null
 
     const html = await res.text()
-    const match = html.match(
-      /<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([\s\S]*?)<\/script>/,
-    )
-    if (!match?.[1]) return null
+    return extractPageUserFromHtml(html, username)
+  } catch {
+    return null
+  }
+}
 
-    const data = JSON.parse(match[1]) as Record<string, unknown>
-    const defaultScope = data.__DEFAULT_SCOPE__ as Record<string, unknown> | undefined
-    const userDetail = defaultScope?.['webapp.user-detail'] as Record<string, unknown> | undefined
-    const userInfo = userDetail?.userInfo as Record<string, unknown> | undefined
-    const user = userInfo?.user as Record<string, unknown> | undefined
-    const stats = userInfo?.stats as Record<string, unknown> | undefined
+/**
+ * Consulta el endpoint público api-live/user/room/ de TikTok, que suele devolver
+ * foto de perfil, nombre y estado incluso cuando la cuenta no está transmitiendo en vivo.
+ */
+async function fetchTikTokApiLiveUser(username: string): Promise<Partial<TikTokProfileResult> | null> {
+  try {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 6000)
+    const url = `https://www.tiktok.com/api-live/user/room/?aid=1988&sourceType=54&uniqueId=${encodeURIComponent(username)}`
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': USER_AGENT,
+        Accept: 'application/json',
+        'Accept-Language': 'es-419,es;q=0.9,en;q=0.8',
+        Referer: `https://www.tiktok.com/@${encodeURIComponent(username)}`,
+      },
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+    clearTimeout(timer)
+    if (!res.ok) return null
 
+    const json = (await res.json()) as {
+      data?: {
+        user?: Record<string, unknown>
+        stats?: Record<string, unknown>
+        liveRoom?: Record<string, unknown>
+      }
+    }
+    const user = json.data?.user
     if (!user?.uniqueId && !user?.nickname) return null
+
+    const roomIdStr = typeof user.roomId === 'string' && user.roomId !== '0' ? user.roomId : undefined
+    const status = Number(user.status ?? json.data?.liveRoom?.status ?? 0)
+    const isLive = Boolean(roomIdStr && (status === 2 || !status))
 
     return {
       found: true,
       username: String(user.uniqueId || username),
       displayName: String(user.nickname || user.uniqueId || username),
-      avatarUrl:
-        (typeof user.avatarLarger === 'string' && user.avatarLarger) ||
-        (typeof user.avatarMedium === 'string' && user.avatarMedium) ||
-        (typeof user.avatarThumb === 'string' && user.avatarThumb) ||
-        undefined,
+      avatarUrl: pickFirstUrlFromList(
+        user.avatarLarger,
+        user.avatarMedium,
+        user.avatarThumb,
+        user.avatar_larger,
+        user.avatar_medium,
+        user.avatar_thumb,
+      ),
       verified: Boolean(user.verified),
-      followers: typeof stats?.followerCount === 'number' ? stats.followerCount : undefined,
+      followers: typeof json.data?.stats?.followerCount === 'number' ? json.data.stats.followerCount : undefined,
       signature: typeof user.signature === 'string' ? user.signature : undefined,
-      roomId: typeof user.roomId === 'string' && user.roomId !== '0' ? user.roomId : undefined,
-      isLive: typeof user.roomId === 'string' && user.roomId !== '' && user.roomId !== '0',
-      source: 'page',
+      roomId: roomIdStr,
+      isLive,
+      source: 'live',
     }
   } catch {
     return null
@@ -124,7 +274,9 @@ async function fetchTikTokOEmbed(username: string): Promise<Partial<TikTokProfil
       found: true,
       username: authorId || username,
       displayName: authorName || authorId || username,
-      avatarUrl: typeof data.thumbnail_url === 'string' ? data.thumbnail_url : undefined,
+      avatarUrl: typeof data.thumbnail_url === 'string' && data.thumbnail_url.startsWith('http')
+        ? data.thumbnail_url
+        : undefined,
       source: 'oembed',
     }
   } catch {
@@ -167,9 +319,25 @@ async function fetchTikTokLiveInfo(username: string): Promise<Partial<TikTokProf
 
     return {
       found: true,
-      username: typeof owner?.display_id === 'string' ? owner.display_id : username,
+      username:
+        typeof owner?.display_id === 'string'
+          ? owner.display_id
+          : typeof owner?.uniqueId === 'string'
+            ? owner.uniqueId
+            : typeof owner?.unique_id === 'string'
+              ? owner.unique_id
+              : username,
       displayName: typeof owner?.nickname === 'string' ? owner.nickname : username,
-      avatarUrl: pickFirstUrl(owner?.avatar_large ?? owner?.avatar_medium ?? owner?.avatar_thumb),
+      avatarUrl: pickFirstUrlFromList(
+        owner?.avatar_large,
+        owner?.avatarLarge,
+        owner?.avatar_medium,
+        owner?.avatarMedium,
+        owner?.avatar_thumb,
+        owner?.avatarThumb,
+        owner?.profilePicture,
+        owner?.profilePictureUrl,
+      ),
       verified: Boolean(owner?.verified),
       isLive: true,
       roomId: roomIdRaw ? String(roomIdRaw) : undefined,
@@ -200,21 +368,24 @@ export async function GET(request: Request) {
 
   const profileUrl = `https://www.tiktok.com/@${username}`
 
-  // Ejecutar consultas en paralelo para respuesta rápida
-  const [pageInfo, liveInfo, oembedInfo] = await Promise.all([
+  // Ejecutar todas las fuentes en paralelo para obtener nombre y foto incluso si la cuenta está offline
+  const [pageInfo, apiLiveInfo, liveInfo, oembedInfo] = await Promise.all([
     fetchTikTokPageProfile(username),
+    fetchTikTokApiLiveUser(username),
     fetchTikTokLiveInfo(username),
     fetchTikTokOEmbed(username),
   ])
 
-  const found = Boolean(pageInfo?.found || liveInfo?.found || oembedInfo?.found)
+  const found = Boolean(
+    pageInfo?.found || apiLiveInfo?.found || liveInfo?.found || oembedInfo?.found,
+  )
 
   if (!found) {
     const empty: TikTokProfileResult = {
       found: false,
       username,
       displayName: username,
-      isLive: Boolean(liveInfo?.isLive),
+      isLive: Boolean(liveInfo?.isLive || apiLiveInfo?.isLive),
       profileUrl,
       source: 'none',
       error: 'No se pudo obtener el perfil público de TikTok en este momento. Se usará el @usuario ingresado.',
@@ -222,21 +393,46 @@ export async function GET(request: Request) {
     return NextResponse.json({ profile: empty })
   }
 
+  const avatarUrl = pickFirstUrlFromList(
+    liveInfo?.avatarUrl,
+    apiLiveInfo?.avatarUrl,
+    pageInfo?.avatarUrl,
+    oembedInfo?.avatarUrl,
+  )
+
   const result: TikTokProfileResult = {
     found: true,
-    username: liveInfo?.username ?? pageInfo?.username ?? oembedInfo?.username ?? username,
+    username:
+      liveInfo?.username ??
+      apiLiveInfo?.username ??
+      pageInfo?.username ??
+      oembedInfo?.username ??
+      username,
     displayName:
-      liveInfo?.displayName ?? pageInfo?.displayName ?? oembedInfo?.displayName ?? username,
-    avatarUrl: liveInfo?.avatarUrl ?? pageInfo?.avatarUrl ?? oembedInfo?.avatarUrl,
-    verified: Boolean(liveInfo?.verified || pageInfo?.verified),
-    followers: pageInfo?.followers,
-    signature: pageInfo?.signature,
-    isLive: Boolean(liveInfo?.isLive || pageInfo?.isLive),
-    roomId: liveInfo?.roomId ?? pageInfo?.roomId,
+      (liveInfo?.displayName && liveInfo.displayName !== username ? liveInfo.displayName : undefined) ??
+      (apiLiveInfo?.displayName && apiLiveInfo.displayName !== username ? apiLiveInfo.displayName : undefined) ??
+      (pageInfo?.displayName && pageInfo.displayName !== username ? pageInfo.displayName : undefined) ??
+      oembedInfo?.displayName ??
+      liveInfo?.displayName ??
+      apiLiveInfo?.displayName ??
+      pageInfo?.displayName ??
+      username,
+    avatarUrl,
+    verified: Boolean(liveInfo?.verified || apiLiveInfo?.verified || pageInfo?.verified),
+    followers: pageInfo?.followers ?? apiLiveInfo?.followers,
+    signature: pageInfo?.signature ?? apiLiveInfo?.signature,
+    isLive: Boolean(liveInfo?.isLive || apiLiveInfo?.isLive || pageInfo?.isLive),
+    roomId: liveInfo?.roomId ?? apiLiveInfo?.roomId ?? pageInfo?.roomId,
     viewerCount: liveInfo?.viewerCount,
     title: liveInfo?.title,
     profileUrl,
-    source: liveInfo?.found ? 'live' : pageInfo?.found ? 'page' : 'oembed',
+    source: liveInfo?.found
+      ? 'live'
+      : apiLiveInfo?.found
+        ? 'live'
+        : pageInfo?.found
+          ? 'page'
+          : 'oembed',
   }
 
   return NextResponse.json({ profile: result })

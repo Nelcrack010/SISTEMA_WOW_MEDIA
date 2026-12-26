@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { classifyGiftCategory, getGiftBundleMultiplier } from '@/lib/wowmedia-defaults'
 import type { GiftCatalogItem, Participant, Role, RoomInfo, TeamId, TikTokRemoteGift } from '@/types/wowmedia'
 import type { TikTokProfilePreview } from './TikTokConnector'
 import { Avatar, Button, GiftBadgeIcon, Icon, TikTokLogo } from './ui'
@@ -10,12 +11,16 @@ import { Avatar, Button, GiftBadgeIcon, Icon, TikTokLogo } from './ui'
  */
 export function AdjustmentPanel({
   participant,
+  currentScore,
+  modeLabel = 'Activaciones',
   multiplierActive,
   multiplierFactor,
   onClose,
   onApply,
 }: {
   participant: Participant
+  currentScore?: number
+  modeLabel?: string
   multiplierActive: boolean
   multiplierFactor: number
   onClose: () => void
@@ -24,6 +29,7 @@ export function AdjustmentPanel({
   const [amount, setAmount] = useState('100')
   const [reason, setReason] = useState('Corrección operativa')
   const [applyMultiplier, setApplyMultiplier] = useState(multiplierActive)
+  const displayedScore = currentScore ?? participant.score
 
   const numericAmount = Math.max(0, Math.abs(Number(amount) || 0))
   const effectiveAdd = applyMultiplier && multiplierActive ? numericAmount * multiplierFactor : numericAmount
@@ -33,10 +39,11 @@ export function AdjustmentPanel({
       <aside className="side-drawer" onMouseDown={(e) => e.stopPropagation()}>
         <div className="drawer-head">
           <div>
-            <span>AJUSTE EN VIVO</span>
+            <span>AJUSTE EN VIVO · {modeLabel.toUpperCase()}</span>
             <h2>{participant.name}</h2>
             <p>
-              {participant.user} · {participant.score.toLocaleString('es-CO')} puntos actuales
+              {participant.user} · {displayedScore.toLocaleString('es-CO')} puntos actuales en{' '}
+              {modeLabel}
             </p>
           </div>
           <button type="button" onClick={onClose}>
@@ -105,7 +112,7 @@ export function AdjustmentPanel({
 }
 
 /**
- * Cajón para gestionar salas de TikTok independientes (sweetdance, Xman, Wowman, GirlDance, etc.),
+ * Cajón para gestionar salas de TikTok independientes (@sweetdance_wow, @girl_dancewow, etc.),
  * cada una con su propia lista de miembros y vinculación real con TikTok.
  */
 export function RoomManagerDrawer({
@@ -140,17 +147,20 @@ export function RoomManagerDrawer({
 }) {
   const [newHandle, setNewHandle] = useState('@')
   const [newName, setNewName] = useState('')
-  const [addHostAsMember, setAddHostAsMember] = useState(true)
+  const [addHostAsMember, setAddHostAsMember] = useState(false)
   const [lookup, setLookup] = useState<TikTokProfilePreview | null>(null)
   const [lookingUp, setLookingUp] = useState(false)
+  const roomLookupSeqRef = useRef(0)
 
   useEffect(() => {
     const clean = newHandle.trim().replace(/^@+/, '')
     if (clean.length < 2) {
+      roomLookupSeqRef.current += 1
       setLookup(null)
       setLookingUp(false)
       return
     }
+    const seq = ++roomLookupSeqRef.current
     const timer = window.setTimeout(async () => {
       setLookingUp(true)
       try {
@@ -158,8 +168,9 @@ export function RoomManagerDrawer({
           `/api/wowmedia/tiktok-profile?username=${encodeURIComponent(clean)}`,
           { cache: 'no-store' },
         )
-        if (!res.ok) return
+        if (!res.ok || seq !== roomLookupSeqRef.current) return
         const data = (await res.json()) as { profile?: TikTokProfilePreview }
+        if (seq !== roomLookupSeqRef.current) return
         if (data.profile) {
           setLookup(data.profile)
           if (data.profile.found) {
@@ -167,9 +178,9 @@ export function RoomManagerDrawer({
           }
         }
       } catch {
-        setLookup(null)
+        if (seq === roomLookupSeqRef.current) setLookup(null)
       } finally {
-        setLookingUp(false)
+        if (seq === roomLookupSeqRef.current) setLookingUp(false)
       }
     }, 550)
     return () => window.clearTimeout(timer)
@@ -180,7 +191,9 @@ export function RoomManagerDrawer({
     if (clean.length < 2) return
 
     let profile =
-      lookup && lookup.username.toLowerCase() === clean.toLowerCase() ? lookup : null
+      lookup && lookup.username.toLowerCase() === clean.toLowerCase() && lookup.avatarUrl
+        ? lookup
+        : null
 
     if (!profile) {
       setLookingUp(true)
@@ -236,7 +249,7 @@ export function RoomManagerDrawer({
               onChange={(e) =>
                 setNewHandle(e.target.value.startsWith('@') ? e.target.value : `@${e.target.value}`)
               }
-              placeholder="@cuenta (ej. @sweetdance)"
+              placeholder="@cuenta (ej. @sweetdance_wow)"
             />
             <input
               value={newName}
@@ -251,7 +264,7 @@ export function RoomManagerDrawer({
               checked={addHostAsMember}
               onChange={(e) => setAddHostAsMember(e.target.checked)}
             />
-            <span>Añadir la cuenta anfitriona como primer miembro de la sala</span>
+            <span>Opcional: añadir también esta cuenta como participante de la sala</span>
           </label>
 
           {lookup?.found && (
@@ -385,7 +398,13 @@ export function ParticipantDrawer({
     user: string,
     name?: string,
     teamId?: TeamId,
-    meta?: { avatarUrl?: string; verified?: boolean },
+    meta?: {
+      avatarUrl?: string
+      verified?: boolean
+      isLive?: boolean
+      followers?: number
+      found?: boolean
+    },
   ) => void
   onUpdateParticipant: (id: number, patch: Partial<Participant>) => void
   onSyncParticipant: (participantId: number, handleOverride?: string) => void
@@ -401,14 +420,17 @@ export function ParticipantDrawer({
   const [lookingUp, setLookingUp] = useState(false)
   const [search, setSearch] = useState('')
   const [viewFilter, setViewFilter] = useState<'todos' | 'activos' | 'pausa'>('todos')
+  const lookupSeqRef = useRef(0)
 
   useEffect(() => {
     const clean = user.trim().replace(/^@+/, '')
     if (clean.length < 2) {
+      lookupSeqRef.current += 1
       setLookupResult(null)
       setLookingUp(false)
       return
     }
+    const seq = ++lookupSeqRef.current
     const timer = window.setTimeout(async () => {
       setLookingUp(true)
       try {
@@ -416,8 +438,9 @@ export function ParticipantDrawer({
           `/api/wowmedia/tiktok-profile?username=${encodeURIComponent(clean)}`,
           { cache: 'no-store' },
         )
-        if (!res.ok) return
+        if (!res.ok || seq !== lookupSeqRef.current) return
         const data = (await res.json()) as { profile?: TikTokProfilePreview }
+        if (seq !== lookupSeqRef.current) return
         if (data.profile?.found) {
           setLookupResult(data.profile)
           setName((prev) => (prev.trim() ? prev : data.profile!.displayName))
@@ -425,9 +448,9 @@ export function ParticipantDrawer({
           setLookupResult(data.profile ?? null)
         }
       } catch {
-        setLookupResult(null)
+        if (seq === lookupSeqRef.current) setLookupResult(null)
       } finally {
-        setLookingUp(false)
+        if (seq === lookupSeqRef.current) setLookingUp(false)
       }
     }, 550)
     return () => window.clearTimeout(timer)
@@ -450,7 +473,9 @@ export function ParticipantDrawer({
     if (clean.length < 2) return
 
     let profile =
-      lookupResult && lookupResult.username.toLowerCase() === clean.toLowerCase()
+      lookupResult &&
+      lookupResult.username.toLowerCase() === clean.toLowerCase() &&
+      lookupResult.avatarUrl
         ? lookupResult
         : null
 
@@ -476,7 +501,13 @@ export function ParticipantDrawer({
       `@${profile?.username || clean}`,
       name.trim() || (profile?.found ? profile.displayName : undefined),
       teamId,
-      { avatarUrl: profile?.avatarUrl, verified: profile?.verified },
+      {
+        avatarUrl: profile?.avatarUrl,
+        verified: profile?.verified,
+        isLive: profile?.isLive,
+        followers: profile?.followers,
+        found: profile?.found,
+      },
     )
     setUser('@')
     setName('')
@@ -533,7 +564,12 @@ export function ParticipantDrawer({
                   {lookupResult.displayName}
                   {lookupResult.verified && <em className="verified-badge">✓</em>}
                 </strong>
-                <small>@{lookupResult.username} · cuenta vinculada</small>
+                <small>
+                  @{lookupResult.username} ·{' '}
+                  {lookupResult.avatarUrl
+                    ? 'cuenta y foto vinculadas'
+                    : 'sin foto disponible aún (se reintentará al agregar)'}
+                </small>
               </div>
               <span className={`tiktok-live-chip ${lookupResult.isLive ? 'live' : ''}`}>
                 {lookupResult.isLive ? 'EN VIVO' : 'TikTok'}
@@ -707,34 +743,41 @@ export function GiftCatalogDrawer({
   }
 
   function addRemoteGift(remote: TikTokRemoteGift) {
+    const baseCoins = Math.max(1, remote.diamonds || 1)
     const exists = catalog.some(
       (g) => g.tiktokGiftId === remote.id || g.name.toLowerCase() === remote.name.toLowerCase(),
     )
     if (exists) {
-      // Actualizar icono si ya existía
+      // Actualizar icono y precio real en monedas si ya existía
       onSaveCatalog(
-        catalog.map((g) =>
-          g.tiktokGiftId === remote.id || g.name.toLowerCase() === remote.name.toLowerCase()
-            ? { ...g, iconUrl: remote.iconUrl, tiktokGiftId: remote.id, diamonds: remote.diamonds }
-            : g,
-        ),
+        catalog.map((g) => {
+          if (g.tiktokGiftId !== remote.id && g.name.toLowerCase() !== remote.name.toLowerCase()) {
+            return g
+          }
+          const exactCoins = baseCoins * getGiftBundleMultiplier(g.name)
+          return {
+            ...g,
+            iconUrl: remote.iconUrl,
+            tiktokGiftId: remote.id,
+            diamonds: exactCoins,
+            points: exactCoins,
+            category: classifyGiftCategory(exactCoins),
+          }
+        }),
       )
       return
     }
     const nextId = Math.max(0, ...catalog.map((g) => g.id)) + 1
-    const suggestedPts = Math.max(100, remote.diamonds * 10 || 100)
-    const suggestedCat: GiftCatalogItem['category'] =
-      remote.diamonds >= 1000 ? 'Premium' : remote.diamonds >= 100 ? 'Medio' : 'Básico'
     onSaveCatalog([
       ...catalog,
       {
         id: nextId,
         name: remote.name,
-        points: suggestedPts,
-        category: suggestedCat,
+        points: baseCoins,
+        category: classifyGiftCategory(baseCoins),
         iconUrl: remote.iconUrl,
         tiktokGiftId: remote.id,
-        diamonds: remote.diamonds,
+        diamonds: baseCoins,
       },
     ])
   }
@@ -857,7 +900,7 @@ export function GiftCatalogDrawer({
                 <span>
                   {item.category}
                   {typeof item.diamonds === 'number' && item.diamonds > 0
-                    ? ` · ${item.diamonds} monedas`
+                    ? ` · ${item.diamonds.toLocaleString('es-CO')} ${item.diamonds === 1 ? 'moneda' : 'monedas'} TikTok`
                     : ''}
                 </span>
               </div>
@@ -866,7 +909,7 @@ export function GiftCatalogDrawer({
                 min={1}
                 value={item.points}
                 onChange={(e) => updatePoints(item.id, Number(e.target.value))}
-                aria-label={`Puntos de ${item.name}`}
+                aria-label={`Precio en monedas de ${item.name}`}
               />
               <button type="button" className="delete-link" onClick={() => removeGift(item.id)}>
                 <Icon name="trash" size={14} />

@@ -3,7 +3,7 @@
  * reportes y administración de WOWMEDIA LIVE.
  */
 
-export type Tab = 'En vivo' | 'Historial' | 'Configuración' | 'Widgets OBS' | 'Reportes' | 'Usuario'
+export type Tab = 'En vivo' | 'Configuración' | 'Widgets OBS' | 'Reportes' | 'Usuario'
 
 export type Role = 'administrador' | 'operador'
 
@@ -203,6 +203,10 @@ export type RoomInfo = {
   participants: Participant[]
 }
 
+export type CompetitionEventName = Exclude<EventName, 'Activaciones'>
+
+export type EventScoresMap = Partial<Record<CompetitionEventName, Record<number, number>>>
+
 export type WowmediaLiveState = {
   version: number
   updatedAt: string
@@ -214,6 +218,7 @@ export type WowmediaLiveState = {
   activeEvent: EventName
   selectedEvent: EventName
   participants: Participant[]
+  eventScores?: EventScoresMap
   giftCatalog: GiftCatalogItem[]
   giftEvents: GiftEvent[]
   timers: Record<EventName, EventTimerState>

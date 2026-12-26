@@ -7,7 +7,7 @@ import {
   LiveOverlayEffectLayers,
   useScoreGainFlash,
 } from '@/components/obs/LiveOverlayEffects'
-import { computeTopMvp, formatClock, getObsVisibleScore } from '@/lib/wowmedia-defaults'
+import { computeTopMvp, getObsVisibleScore } from '@/lib/wowmedia-defaults'
 import type { Participant, WowmediaLiveState } from '@/types/wowmedia'
 
 /**
@@ -36,8 +36,7 @@ export function ActivationsLiveOverlay({
   const frozenActive = obsCfg.enableFogFreeze && mech.frozen
   const multiplierActive = mech.multiplierActive
   const hideNames = !operatorMode && !obsCfg.showNames
-  const isCriticalCountdown =
-    timer.status === 'running' && timer.remainingSeconds > 0 && timer.remainingSeconds <= 10
+  const isCriticalCountdown = false
   const isFinished = timer.status === 'finished'
 
   const activeParticipants = useMemo(
@@ -123,7 +122,7 @@ export function ActivationsLiveOverlay({
         isFinished={isFinished}
       />
 
-      {/* Cabecera compacta transparente del overlay vertical */}
+      {/* Cabecera compacta transparente del overlay vertical (sin reloj en Activaciones) */}
       <header className="tt-act-header">
         <div className="tt-act-title-group">
           <span className={`tt-live-dot status-${timer.status}`} />
@@ -134,9 +133,6 @@ export function ActivationsLiveOverlay({
               {sortedParticipants.length === 1 ? 'participante' : 'participantes'}
             </small>
           </div>
-        </div>
-        <div className={`tt-act-clock status-${timer.status}`}>
-          {formatClock(timer.remainingSeconds)}
         </div>
       </header>
 

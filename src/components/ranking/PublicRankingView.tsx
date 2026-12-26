@@ -47,7 +47,9 @@ export function PublicRankingView({
             <small>LIVE</small>
           </div>
           <span className="live-pill">
-            {state.activeEvent} · {formatClock(timer.remainingSeconds)}
+            {state.activeEvent === 'Activaciones'
+              ? state.activeEvent
+              : `${state.activeEvent} · ${formatClock(timer.remainingSeconds)}`}
           </span>
         </header>
 

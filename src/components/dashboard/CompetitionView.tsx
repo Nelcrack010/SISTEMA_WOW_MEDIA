@@ -1,21 +1,28 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { VsLiveOverlay } from '@/components/obs/VsLiveOverlay'
 import {
   computeGoalProgress,
   computeTopMvp,
   computeVsMetrics,
+  getParticipantEventScore,
 } from '@/lib/wowmedia-defaults'
 import type {
   EventMechanicsState,
   EventName,
   Participant,
+  SessionReportRecord,
   TeamId,
   TimerStatus,
   WidgetStyle,
   WowmediaLiveState,
 } from '@/types/wowmedia'
+import {
+  HistoryModal,
+  type RestoreManyRow,
+  type RestoreParticipantPayload,
+} from './HistoryModal'
 import { Avatar, Button, EditableTimer, Icon, ObsUrl, WidgetPerson } from './ui'
 
 function GameControls({
@@ -156,6 +163,12 @@ export function CompetitionView({
   onToggleFreeze,
   onActivateMultiplier,
   onSetVsCompetitor,
+  onSwapVsCompetitors,
+  onResetEventScores,
+  onSaveSnapshot,
+  onRestoreSnapshot,
+  onRestoreParticipantScore,
+  onRestoreManyScores,
   onAdjustWins,
   onVsRematch,
   onSetWidgetStyle,
@@ -179,6 +192,12 @@ export function CompetitionView({
   onToggleFreeze: (event: EventName) => void
   onActivateMultiplier: (event: EventName) => void
   onSetVsCompetitor: (side: 'left' | 'right', participantId: number) => void
+  onSwapVsCompetitors: () => void
+  onResetEventScores: (event: EventName) => void
+  onSaveSnapshot: (mode: EventName) => void
+  onRestoreSnapshot: (session: SessionReportRecord) => void
+  onRestoreParticipantScore: (payload: RestoreParticipantPayload) => void
+  onRestoreManyScores: (room: string, rows: RestoreManyRow[], sourceLabel: string) => void
   onAdjustWins: (participantId: number, delta: number) => void
   onVsRematch: () => void
   onSetWidgetStyle: (event: EventName, style: WidgetStyle) => void
@@ -190,7 +209,21 @@ export function CompetitionView({
 }) {
   const [customGoalInput, setCustomGoalInput] = useState(String(state.goals.libreTarget))
   const [showVsPreview, setShowVsPreview] = useState(false)
+  const [showHistoryModal, setShowHistoryModal] = useState(false)
   const [simulateTikTokView, setSimulateTikTokView] = useState(false)
+  const [dragOverSide, setDragOverSide] = useState<'left' | 'right' | null>(null)
+  const [dragInvalidSide, setDragInvalidSide] = useState<'left' | 'right' | null>(null)
+  const [vsNotice, setVsNotice] = useState<string | null>(null)
+  const vsDragRef = useRef<{ participantId: number; source: 'roster' | 'left' | 'right' } | null>(
+    null,
+  )
+
+  function showVsWarning(msg: string) {
+    setVsNotice(msg)
+    window.setTimeout(() => {
+      setVsNotice((curr) => (curr === msg ? null : curr))
+    }, 3000)
+  }
 
   useEffect(() => {
     if (!showVsPreview) return
@@ -201,7 +234,17 @@ export function CompetitionView({
     return () => window.removeEventListener('keydown', onKey)
   }, [showVsPreview])
 
-  const active = useMemo(() => state.participants.filter((p) => p.active), [state.participants])
+  // Participantes proyectados con el puntaje propio de esta dinámica (independiente de Activaciones)
+  const active = useMemo(
+    () =>
+      state.participants
+        .filter((p) => p.active)
+        .map((p) => ({
+          ...p,
+          score: getParticipantEventScore(state, mode, p),
+        })),
+    [state, mode],
+  )
   const sortedActive = useMemo(() => [...active].sort((a, b) => b.score - a.score), [active])
 
   const timer = state.timers[mode]
@@ -212,14 +255,87 @@ export function CompetitionView({
   const totalScore = useMemo(() => active.reduce((sum, p) => sum + p.score, 0), [active])
   const topMvp = useMemo(() => computeTopMvp(state.giftEvents), [state.giftEvents])
 
-  // Datos calculados para VS
+  // Datos calculados para VS (evitando siempre que un participante se enfrente consigo mismo)
   const vsLeft = active.find((p) => p.id === state.vs.leftParticipantId) ?? active[0]
   const vsRight =
     active.find((p) => p.id === state.vs.rightParticipantId && p.id !== vsLeft?.id) ??
     active.find((p) => p.id !== vsLeft?.id) ??
-    active[1] ??
-    vsLeft
+    null
   const vsMetrics = computeVsMetrics(vsLeft?.score ?? 0, vsRight?.score ?? 0)
+
+  function assignVsWithValidation(
+    side: 'left' | 'right',
+    participantId: number,
+    source: 'roster' | 'left' | 'right' = 'roster',
+  ) {
+    if (source !== 'roster' && source !== side) {
+      // Arrastrar una tarjeta del VS hacia el lado opuesto intercambia ambos competidores
+      onSwapVsCompetitors()
+      setVsNotice(null)
+      return
+    }
+
+    const otherSidePerson = side === 'left' ? vsRight : vsLeft
+    if (otherSidePerson && otherSidePerson.id === participantId) {
+      showVsWarning(
+        `${otherSidePerson.name} ya está en el otro lado. Un participante no puede enfrentarse consigo mismo.`,
+      )
+      return
+    }
+
+    setVsNotice(null)
+    onSetVsCompetitor(side, participantId)
+  }
+
+  function handleVsDragStart(
+    e: React.DragEvent,
+    participantId: number,
+    source: 'roster' | 'left' | 'right',
+  ) {
+    vsDragRef.current = { participantId, source }
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', JSON.stringify({ participantId, source }))
+  }
+
+  function handleVsDragEnd() {
+    vsDragRef.current = null
+    setDragOverSide(null)
+    setDragInvalidSide(null)
+  }
+
+  function handleVsDragOver(e: React.DragEvent, targetSide: 'left' | 'right') {
+    e.preventDefault()
+    const payload = vsDragRef.current
+    if (!payload) return
+    const otherSidePerson = targetSide === 'left' ? vsRight : vsLeft
+    const isSelfDuplicate =
+      payload.source === 'roster' &&
+      Boolean(otherSidePerson && otherSidePerson.id === payload.participantId)
+
+    e.dataTransfer.dropEffect = isSelfDuplicate ? 'none' : 'move'
+    setDragOverSide(isSelfDuplicate ? null : targetSide)
+    setDragInvalidSide(isSelfDuplicate ? targetSide : null)
+  }
+
+  function handleVsDrop(e: React.DragEvent, targetSide: 'left' | 'right') {
+    e.preventDefault()
+    let payload = vsDragRef.current
+    if (!payload) {
+      try {
+        payload = JSON.parse(e.dataTransfer.getData('text/plain')) as {
+          participantId: number
+          source: 'roster' | 'left' | 'right'
+        }
+      } catch {
+        payload = null
+      }
+    }
+    setDragOverSide(null)
+    setDragInvalidSide(null)
+    vsDragRef.current = null
+    if (!payload || !payload.participantId) return
+    assignVsWithValidation(targetSide, payload.participantId, payload.source)
+  }
 
   // Datos calculados para Equipos
   const teamDefs: Array<{ id: TeamId; label: string }> = [
@@ -275,6 +391,12 @@ export function CompetitionView({
           <p>Widget, participantes, tiempo editable y puntajes sincronizados en tiempo real.</p>
         </div>
         <div className="heading-actions">
+          <Button icon="history" onClick={() => setShowHistoryModal(true)}>
+            Historial Activaciones
+          </Button>
+          <Button icon="rotate" onClick={() => onResetEventScores(mode)}>
+            Reiniciar {mode}
+          </Button>
           {mode === 'VS' && (
             <Button icon="monitor" onClick={() => setShowVsPreview(true)}>
               Vista previa TikTok
@@ -302,7 +424,7 @@ export function CompetitionView({
 
       <div className="competition-grid">
         <section className={`panel game-control game-${mode.toLowerCase().replaceAll(' ', '-')}`}>
-          {mode === 'VS' && vsLeft && vsRight && (
+          {mode === 'VS' && (
             <>
               <EditableTimer
                 label={`TIEMPO DE RONDA · RONDA ${timer.round}`}
@@ -312,57 +434,129 @@ export function CompetitionView({
                 onSaveDefaultDuration={(dur) => onUpdateDefaultDuration('VS', dur)}
               />
 
-              <div className="vs-selectors">
-                <label>
-                  <span>Competidor 1</span>
-                  <select
-                    value={vsLeft.id}
-                    onChange={(e) => onSetVsCompetitor('left', Number(e.target.value))}
-                  >
-                    {active.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} ({p.user})
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  <span>Competidor 2</span>
-                  <select
-                    value={vsRight.id}
-                    onChange={(e) => onSetVsCompetitor('right', Number(e.target.value))}
-                  >
-                    {active.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} ({p.user})
-                      </option>
-                    ))}
-                  </select>
-                </label>
+              {/* Lista arrastrable de participantes para colocarlos en Competidor 1 o Competidor 2 */}
+              <div className="vs-roster-section">
+                <div className="vs-roster-head">
+                  <strong>Arrastra un participante hacia el bloque VS</strong>
+                  <span>También puedes arrastrar entre lados o usar los botones 1 / 2</span>
+                </div>
+
+                {active.length === 0 ? (
+                  <p className="vs-empty-note">
+                    No hay participantes activos en esta sala. Agrega al menos 2 en Editar
+                    participantes.
+                  </p>
+                ) : (
+                  <div className="vs-roster-pool">
+                    {active.map((p) => {
+                      const inLeft = vsLeft?.id === p.id
+                      const inRight = vsRight?.id === p.id
+                      return (
+                        <div
+                          key={p.id}
+                          draggable
+                          onDragStart={(e) => handleVsDragStart(e, p.id, 'roster')}
+                          onDragEnd={handleVsDragEnd}
+                          className={`vs-drag-chip ${inLeft ? 'is-left' : ''} ${inRight ? 'is-right' : ''}`}
+                          title={`Arrastra a ${p.name} hacia Competidor 1 o Competidor 2`}
+                        >
+                          <Avatar person={p} size={30} />
+                          <div className="vs-drag-chip-meta">
+                            <strong>{p.name}</strong>
+                            <small>{p.score.toLocaleString('es-CO')} pts</small>
+                          </div>
+                          <div className="vs-chip-side-btns">
+                            <button
+                              type="button"
+                              className={inLeft ? 'active' : ''}
+                              disabled={inRight}
+                              onClick={() => assignVsWithValidation('left', p.id, 'roster')}
+                              title={
+                                inRight
+                                  ? 'Ya está en Competidor 2 — no puede enfrentarse consigo mismo'
+                                  : `Colocar a ${p.name} en Competidor 1`
+                              }
+                            >
+                              1
+                            </button>
+                            <button
+                              type="button"
+                              className={inRight ? 'active' : ''}
+                              disabled={inLeft}
+                              onClick={() => assignVsWithValidation('right', p.id, 'roster')}
+                              title={
+                                inLeft
+                                  ? 'Ya está en Competidor 1 — no puede enfrentarse consigo mismo'
+                                  : `Colocar a ${p.name} en Competidor 2`
+                              }
+                            >
+                              2
+                            </button>
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+
+                {vsNotice && (
+                  <div className="vs-self-warning" role="alert">
+                    <Icon name="warning" size={14} />
+                    <span>{vsNotice}</span>
+                  </div>
+                )}
               </div>
 
               <div className="vs-widget">
-                <div className="wins-stack">
-                  <button
-                    type="button"
-                    className="person-adjust"
-                    onClick={() => onAdjust(vsLeft)}
-                    title="Clic para ajustar puntaje de este participante"
-                  >
-                    <WidgetPerson person={vsLeft} rank={vsMetrics.leader === 'left' ? 1 : 2} />
-                  </button>
-                  <span>
-                    {vsLeft.wins} {vsLeft.wins === 1 ? 'win' : 'wins'} ·{' '}
-                    {Math.floor(vsLeft.wins / Math.max(1, cfg.extraLifeWinsThreshold))} vida extra
+                <div
+                  className={`wins-stack vs-drop-slot ${dragOverSide === 'left' ? 'is-drag-over' : ''} ${dragInvalidSide === 'left' ? 'is-invalid-drop' : ''}`}
+                  onDragOver={(e) => handleVsDragOver(e, 'left')}
+                  onDragLeave={() => {
+                    setDragOverSide((s) => (s === 'left' ? null : s))
+                    setDragInvalidSide((s) => (s === 'left' ? null : s))
+                  }}
+                  onDrop={(e) => handleVsDrop(e, 'left')}
+                >
+                  <span className="vs-slot-label">
+                    {dragInvalidSide === 'left'
+                      ? 'No puede enfrentarse consigo mismo'
+                      : dragOverSide === 'left'
+                        ? 'Soltar aquí · Competidor 1'
+                        : 'Competidor 1'}
                   </span>
-                  <div className="wins-mini-controls">
-                    <button type="button" onClick={() => onAdjustWins(vsLeft.id, -1)}>
-                      -1 win
-                    </button>
-                    <button type="button" onClick={() => onAdjustWins(vsLeft.id, 1)}>
-                      +1 win
-                    </button>
-                  </div>
+                  {vsLeft ? (
+                    <>
+                      <button
+                        type="button"
+                        draggable
+                        onDragStart={(e) => handleVsDragStart(e, vsLeft.id, 'left')}
+                        onDragEnd={handleVsDragEnd}
+                        className="person-adjust vs-draggable-card"
+                        onClick={() => onAdjust(vsLeft)}
+                        title="Clic para ajustar puntos · arrastra al otro lado para intercambiar"
+                      >
+                        <WidgetPerson person={vsLeft} rank={vsMetrics.leader === 'left' ? 1 : 2} />
+                      </button>
+                      <span>
+                        {vsLeft.wins} {vsLeft.wins === 1 ? 'win' : 'wins'} ·{' '}
+                        {Math.floor(vsLeft.wins / Math.max(1, cfg.extraLifeWinsThreshold))} vida extra
+                      </span>
+                      <div className="wins-mini-controls">
+                        <button type="button" onClick={() => onAdjustWins(vsLeft.id, -1)}>
+                          -1 win
+                        </button>
+                        <button type="button" onClick={() => onAdjustWins(vsLeft.id, 1)}>
+                          +1 win
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="vs-empty-slot">
+                      <Icon name="users" size={20} />
+                      <strong>Arrastra aquí</strong>
+                      <small>Competidor 1</small>
+                    </div>
+                  )}
                 </div>
 
                 <div className="vs-center">
@@ -378,29 +572,69 @@ export function CompetitionView({
                   <em>
                     {mech.multiplierGiftProgress} / {mech.multiplierTargetGifts}
                   </em>
-                </div>
-
-                <div className="wins-stack">
                   <button
                     type="button"
-                    className="person-adjust"
-                    onClick={() => onAdjust(vsRight)}
-                    title="Clic para ajustar puntaje de este participante"
+                    className="vs-swap-btn"
+                    disabled={!vsLeft || !vsRight || vsLeft.id === vsRight.id}
+                    onClick={() => {
+                      setVsNotice(null)
+                      onSwapVsCompetitors()
+                    }}
+                    title="Intercambiar competidor 1 y competidor 2"
                   >
-                    <WidgetPerson person={vsRight} rank={vsMetrics.leader === 'right' ? 1 : 2} />
+                    <Icon name="rotate" size={12} /> Intercambiar
                   </button>
-                  <span>
-                    {vsRight.wins} {vsRight.wins === 1 ? 'win' : 'wins'} ·{' '}
-                    {Math.floor(vsRight.wins / Math.max(1, cfg.extraLifeWinsThreshold))} vida extra
+                </div>
+
+                <div
+                  className={`wins-stack vs-drop-slot ${dragOverSide === 'right' ? 'is-drag-over' : ''} ${dragInvalidSide === 'right' ? 'is-invalid-drop' : ''}`}
+                  onDragOver={(e) => handleVsDragOver(e, 'right')}
+                  onDragLeave={() => {
+                    setDragOverSide((s) => (s === 'right' ? null : s))
+                    setDragInvalidSide((s) => (s === 'right' ? null : s))
+                  }}
+                  onDrop={(e) => handleVsDrop(e, 'right')}
+                >
+                  <span className="vs-slot-label">
+                    {dragInvalidSide === 'right'
+                      ? 'No puede enfrentarse consigo mismo'
+                      : dragOverSide === 'right'
+                        ? 'Soltar aquí · Competidor 2'
+                        : 'Competidor 2'}
                   </span>
-                  <div className="wins-mini-controls">
-                    <button type="button" onClick={() => onAdjustWins(vsRight.id, -1)}>
-                      -1 win
-                    </button>
-                    <button type="button" onClick={() => onAdjustWins(vsRight.id, 1)}>
-                      +1 win
-                    </button>
-                  </div>
+                  {vsRight ? (
+                    <>
+                      <button
+                        type="button"
+                        draggable
+                        onDragStart={(e) => handleVsDragStart(e, vsRight.id, 'right')}
+                        onDragEnd={handleVsDragEnd}
+                        className="person-adjust vs-draggable-card"
+                        onClick={() => onAdjust(vsRight)}
+                        title="Clic para ajustar puntos · arrastra al otro lado para intercambiar"
+                      >
+                        <WidgetPerson person={vsRight} rank={vsMetrics.leader === 'right' ? 1 : 2} />
+                      </button>
+                      <span>
+                        {vsRight.wins} {vsRight.wins === 1 ? 'win' : 'wins'} ·{' '}
+                        {Math.floor(vsRight.wins / Math.max(1, cfg.extraLifeWinsThreshold))} vida extra
+                      </span>
+                      <div className="wins-mini-controls">
+                        <button type="button" onClick={() => onAdjustWins(vsRight.id, -1)}>
+                          -1 win
+                        </button>
+                        <button type="button" onClick={() => onAdjustWins(vsRight.id, 1)}>
+                          +1 win
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="vs-empty-slot">
+                      <Icon name="users" size={20} />
+                      <strong>Falta oponente</strong>
+                      <small>Agrega al menos 2 participantes activos</small>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -410,7 +644,11 @@ export function CompetitionView({
               </div>
 
               <div className="revancha-row">
-                <Button icon="trophy" disabled={!isActive || !cfg.revanchaEnabled} onClick={onVsRematch}>
+                <Button
+                  icon="trophy"
+                  disabled={!isActive || !cfg.revanchaEnabled || !vsLeft || !vsRight}
+                  onClick={onVsRematch}
+                >
                   Revancha ({state.vs.revanchasCount})
                 </Button>
                 <span>
@@ -1055,6 +1293,19 @@ export function CompetitionView({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Modal reutilizable de historial disponible en VS, Multi PK, Equipos, Metas y Papa Quemada */}
+      {showHistoryModal && (
+        <HistoryModal
+          state={state}
+          contextMode={mode}
+          onClose={() => setShowHistoryModal(false)}
+          onSaveSnapshot={onSaveSnapshot}
+          onRestoreSnapshot={onRestoreSnapshot}
+          onRestoreParticipantScore={onRestoreParticipantScore}
+          onRestoreManyScores={onRestoreManyScores}
+        />
       )}
     </>
   )

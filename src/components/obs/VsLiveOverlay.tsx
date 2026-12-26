@@ -13,6 +13,7 @@ import {
   computeVsMetrics,
   formatClock,
   getObsVisibleScore,
+  getParticipantEventScore,
 } from '@/lib/wowmedia-defaults'
 import type { Participant, WowmediaLiveState } from '@/types/wowmedia'
 
@@ -68,10 +69,12 @@ export function VsLiveOverlay({
   )
 
   const getDisplayScore = (p: Participant) => {
-    if (operatorMode) return p.score
+    const baseScore = getParticipantEventScore(state, 'VS', p)
+    if (operatorMode) return baseScore
     return getObsVisibleScore(
       p,
       obsCfg.enableFogFreeze ? mech : { ...mech, frozen: false },
+      baseScore,
     )
   }
 

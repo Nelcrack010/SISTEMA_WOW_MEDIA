@@ -1,8 +1,10 @@
 import type {
   CollectionHistoryEntry,
+  CompetitionEventName,
   EventConfigItem,
   EventMechanicsState,
   EventName,
+  EventScoresMap,
   EventTimerState,
   GiftCatalogItem,
   GiftEvent,
@@ -38,13 +40,8 @@ export const SLUG_TO_EVENT: Record<string, EventName> = Object.fromEntries(
 ) as Record<string, EventName>
 
 export const TIKTOK_ROOMS = [
-  '@planawow',
-  '@wowtalentos',
-  '@creadoreslatam',
-  '@sweetdance',
-  '@Xman',
-  '@Wowman',
-  '@GirlDance',
+  '@sweetdance_wow',
+  '@girl_dancewow',
 ] as const
 
 /**
@@ -53,64 +50,20 @@ export const TIKTOK_ROOMS = [
 export function createInitialRooms(primaryParticipants?: Participant[]): RoomInfo[] {
   const mainMembers = primaryParticipants ?? createInitialParticipants()
 
-  const roomSeeds: Array<{ handle: string; name: string; members: Array<{ name: string; user: string; gift: string; teamId: TeamId }> }> = [
+  const roomSeeds: Array<{
+    handle: string
+    name: string
+    members: Array<{ name: string; user: string; gift: string; teamId: TeamId }>
+  }> = [
     {
-      handle: '@planawow',
-      name: 'Plana WOW',
+      handle: '@sweetdance_wow',
+      name: 'sweetdance_wow',
       members: [],
     },
     {
-      handle: '@wowtalentos',
-      name: 'WOW Talentos',
-      members: [
-        { name: 'Lucía', user: '@lucia.wow', gift: 'Rosa', teamId: 'rosa' },
-        { name: 'Mateo', user: '@mateo.live', gift: 'Corazón', teamId: 'azul' },
-        { name: 'Sofía', user: '@sofia.tv', gift: 'Confeti', teamId: 'morado' },
-      ],
-    },
-    {
-      handle: '@creadoreslatam',
-      name: 'Creadores Latam',
-      members: [
-        { name: 'Diego', user: '@diego.latam', gift: 'Galaxia', teamId: 'azul' },
-        { name: 'Valentina', user: '@vale.creadora', gift: 'Perfume', teamId: 'rosa' },
-      ],
-    },
-    {
-      handle: '@sweetdance',
-      name: 'Sweet Dance',
-      members: [
-        { name: 'Sweet Dance Host', user: '@sweetdance', gift: 'Galaxia', teamId: 'rosa' },
-        { name: 'Mía Dance', user: '@mia.sweetdance', gift: 'Rosa', teamId: 'rosa' },
-        { name: 'Kira', user: '@kira.dance', gift: 'Corazón', teamId: 'azul' },
-      ],
-    },
-    {
-      handle: '@Xman',
-      name: 'Xman',
-      members: [
-        { name: 'Xman', user: '@Xman', gift: 'León', teamId: 'azul' },
-        { name: 'Alex X', user: '@alex.xman', gift: 'Cohete', teamId: 'azul' },
-        { name: 'Bruno', user: '@bruno.xman', gift: 'TikTok', teamId: 'morado' },
-      ],
-    },
-    {
-      handle: '@Wowman',
-      name: 'Wowman',
-      members: [
-        { name: 'Wowman', user: '@Wowman', gift: 'Corona', teamId: 'morado' },
-        { name: 'Santi', user: '@santi.wowman', gift: 'Diamante', teamId: 'rosa' },
-        { name: 'Leo', user: '@leo.wowman', gift: 'Confeti', teamId: 'azul' },
-      ],
-    },
-    {
-      handle: '@GirlDance',
-      name: 'GirlDance',
-      members: [
-        { name: 'GirlDance', user: '@GirlDance', gift: 'Universo TikTok', teamId: 'rosa' },
-        { name: 'Paula', user: '@paula.girldance', gift: 'Perfume', teamId: 'rosa' },
-        { name: 'Daniela', user: '@dani.girldance', gift: 'Rosa x10', teamId: 'morado' },
-      ],
+      handle: '@girl_dancewow',
+      name: 'girl_dancewow',
+      members: [],
     },
   ]
 
@@ -196,33 +149,53 @@ export function createInitialParticipants(): Participant[] {
   return [...featured, ...standby]
 }
 
+/**
+ * Detecta multiplicadores en nombres de paquetes de regalos (ej. "Rosa x10" -> 10).
+ */
+export function getGiftBundleMultiplier(name: string): number {
+  const match = name.match(/\b[x×]\s*(\d+)\b/i)
+  if (!match) return 1
+  const parsed = Number.parseInt(match[1], 10)
+  return Number.isFinite(parsed) && parsed > 1 ? parsed : 1
+}
+
+/**
+ * Clasifica la categoría visual del regalo según su precio real en monedas de TikTok.
+ */
+export function classifyGiftCategory(coins: number): GiftCatalogItem['category'] {
+  if (coins >= 1000) return 'Premium'
+  if (coins >= 100) return 'Medio'
+  return 'Básico'
+}
+
+// Precios verificados con la cantidad real de monedas/diamantes de TikTok LIVE (diamond_count)
 export const INITIAL_GIFT_CATALOG: GiftCatalogItem[] = [
-  { id: 1, name: 'Rosa', points: 100, category: 'Básico' },
-  { id: 2, name: 'Corazón', points: 250, category: 'Básico' },
-  { id: 3, name: 'TikTok', points: 300, category: 'Básico' },
-  { id: 4, name: 'Helado', points: 350, category: 'Básico' },
-  { id: 5, name: 'Micrófono', points: 450, category: 'Básico' },
-  { id: 6, name: 'Confeti', points: 500, category: 'Medio' },
-  { id: 7, name: 'Perfume', points: 600, category: 'Medio' },
-  { id: 8, name: 'Gafas', points: 800, category: 'Medio' },
-  { id: 9, name: 'Rosa x10', points: 1000, category: 'Medio' },
-  { id: 10, name: 'Corona', points: 1200, category: 'Medio' },
-  { id: 11, name: 'Fuego Artificial', points: 1500, category: 'Medio' },
-  { id: 12, name: 'Diamante', points: 2000, category: 'Premium' },
-  { id: 13, name: 'Galaxia', points: 2800, category: 'Premium' },
-  { id: 14, name: 'Cohete', points: 3500, category: 'Premium' },
-  { id: 15, name: 'León', points: 4500, category: 'Premium' },
-  { id: 16, name: 'Castillo', points: 6000, category: 'Premium' },
-  { id: 17, name: 'Dragón', points: 8500, category: 'Premium' },
-  { id: 18, name: 'Universo TikTok', points: 15000, category: 'Premium' },
+  { id: 1, name: 'Rosa', points: 1, diamonds: 1, tiktokGiftId: 5655, category: 'Básico' },
+  { id: 2, name: 'Corazón', points: 5, diamonds: 5, tiktokGiftId: 5487, category: 'Básico' },
+  { id: 3, name: 'TikTok', points: 1, diamonds: 1, tiktokGiftId: 5269, category: 'Básico' },
+  { id: 4, name: 'Helado', points: 1, diamonds: 1, tiktokGiftId: 5827, category: 'Básico' },
+  { id: 5, name: 'Micrófono', points: 199, diamonds: 199, tiktokGiftId: 133120, category: 'Medio' },
+  { id: 6, name: 'Confeti', points: 100, diamonds: 100, tiktokGiftId: 5585, category: 'Medio' },
+  { id: 7, name: 'Perfume', points: 20, diamonds: 20, tiktokGiftId: 5658, category: 'Básico' },
+  { id: 8, name: 'Gafas', points: 199, diamonds: 199, tiktokGiftId: 5509, category: 'Medio' },
+  { id: 9, name: 'Rosa x10', points: 10, diamonds: 10, tiktokGiftId: 5655, category: 'Básico' },
+  { id: 10, name: 'Corona', points: 299, diamonds: 299, category: 'Medio' },
+  { id: 11, name: 'Fuego Artificial', points: 1088, diamonds: 1088, tiktokGiftId: 6090, category: 'Premium' },
+  { id: 12, name: 'Diamante', points: 1099, diamonds: 1099, tiktokGiftId: 16286, category: 'Premium' },
+  { id: 13, name: 'Galaxia', points: 1000, diamonds: 1000, tiktokGiftId: 11046, category: 'Premium' },
+  { id: 14, name: 'Cohete', points: 10000, diamonds: 10000, tiktokGiftId: 6149, category: 'Premium' },
+  { id: 15, name: 'León', points: 29999, diamonds: 29999, tiktokGiftId: 6369, category: 'Premium' },
+  { id: 16, name: 'Castillo', points: 20000, diamonds: 20000, tiktokGiftId: 6833, category: 'Premium' },
+  { id: 17, name: 'Dragón', points: 500, diamonds: 500, tiktokGiftId: 13072, category: 'Medio' },
+  { id: 18, name: 'Universo TikTok', points: 44999, diamonds: 44999, tiktokGiftId: 9101, category: 'Premium' },
 ]
 
 export const INITIAL_GIFT_EVENTS: GiftEvent[] = [
-  { id: 1, donor: '@soyluis_27', gift: 'León', points: 4500, time: '20:41:08', participantId: 1, room: '@planawow' },
-  { id: 2, donor: '@marcela.g', gift: 'Galaxia', points: 2800, time: '20:40:52', participantId: 2, room: '@planawow' },
-  { id: 3, donor: '@elparce88', gift: 'Rosa x10', points: 1000, time: '20:40:31', participantId: 3, room: '@planawow' },
-  { id: 4, donor: '@daniela_mx', gift: 'Perfume', points: 600, time: '20:39:56', participantId: 4, room: '@planawow' },
-  { id: 5, donor: '@carlos.pro', gift: 'Confeti', points: 500, time: '20:39:22', participantId: 0, room: '@planawow' },
+  { id: 1, donor: '@soyluis_27', gift: 'León', points: 29999, time: '20:41:08', participantId: 1, room: '@sweetdance_wow' },
+  { id: 2, donor: '@marcela.g', gift: 'Galaxia', points: 1000, time: '20:40:52', participantId: 2, room: '@sweetdance_wow' },
+  { id: 3, donor: '@elparce88', gift: 'Rosa x10', points: 10, time: '20:40:31', participantId: 3, room: '@sweetdance_wow' },
+  { id: 4, donor: '@daniela_mx', gift: 'Perfume', points: 20, time: '20:39:56', participantId: 4, room: '@sweetdance_wow' },
+  { id: 5, donor: '@carlos.pro', gift: 'Confeti', points: 100, time: '20:39:22', participantId: 0, room: '@sweetdance_wow' },
 ]
 
 const DEFAULT_DURATIONS: Record<EventName, number> = {
@@ -302,52 +275,7 @@ function createBaseObsConfig(): ObsWidgetConfig {
   }
 }
 
-export const INITIAL_SESSIONS: SessionReportRecord[] = [
-  {
-    id: 'ses-1',
-    dateLabel: '14 jun, 20:00',
-    room: '@planawow',
-    mode: 'VS',
-    durationLabel: '03:12:44',
-    diamonds: 42680,
-    winner: 'Antua',
-    status: 'Completada',
-    unassignedCount: 4,
-  },
-  {
-    id: 'ses-2',
-    dateLabel: '13 jun, 19:30',
-    room: '@planawow',
-    mode: 'Multi PK',
-    durationLabel: '02:48:12',
-    diamonds: 38920,
-    winner: 'Xiomara',
-    status: 'Completada',
-    unassignedCount: 6,
-  },
-  {
-    id: 'ses-3',
-    dateLabel: '11 jun, 21:00',
-    room: '@wowtalentos',
-    mode: 'Papa Quemada',
-    durationLabel: '03:34:08',
-    diamonds: 51240,
-    winner: 'Victoria',
-    status: 'Completada',
-    unassignedCount: 5,
-  },
-  {
-    id: 'ses-4',
-    dateLabel: '10 jun, 20:15',
-    room: '@creadoreslatam',
-    mode: 'Metas',
-    durationLabel: '02:15:30',
-    diamonds: 27520,
-    winner: 'Valeria',
-    status: 'Completada',
-    unassignedCount: 3,
-  },
-]
+export const INITIAL_SESSIONS: SessionReportRecord[] = []
 
 /**
  * Construye un estado inicial completo y consistente para el sistema en vivo.
@@ -395,7 +323,7 @@ export function createInitialLiveState(): WowmediaLiveState {
   return {
     version: 1,
     updatedAt: new Date().toISOString(),
-    room: '@planawow',
+    room: '@sweetdance_wow',
     rooms: createInitialRooms(participants),
     connected: true,
     sessionSeconds: 4462, // 01:14:22
@@ -403,6 +331,7 @@ export function createInitialLiveState(): WowmediaLiveState {
     activeEvent: 'VS',
     selectedEvent: 'Activaciones',
     participants,
+    eventScores: {},
     giftCatalog: INITIAL_GIFT_CATALOG,
     giftEvents: INITIAL_GIFT_EVENTS,
     timers,
@@ -514,16 +443,71 @@ export function parseClockToSeconds(input: string, fallbackSeconds = 180): numbe
 }
 
 /**
+ * Devuelve el puntaje vigente para una dinámica específica:
+ * - En Activaciones devuelve `participant.score` (tabla acumulada de todo el live).
+ * - En VS, Multi PK, Equipos, Metas y Papa Quemada devuelve su puntaje propio reiniciable.
+ */
+export function getParticipantEventScore(
+  state: Pick<WowmediaLiveState, 'eventScores'>,
+  event: EventName,
+  participant: Pick<Participant, 'id' | 'score'>,
+): number {
+  if (event === 'Activaciones') return participant.score
+  return state.eventScores?.[event]?.[participant.id] ?? 0
+}
+
+/**
+ * Suma puntos al marcador propio de una dinámica competitiva (sin alterar Activaciones).
+ */
+export function addToEventScores(
+  eventScores: EventScoresMap | undefined,
+  event: EventName,
+  participantId: number,
+  delta: number,
+  absolute = false,
+): EventScoresMap {
+  if (event === 'Activaciones' || participantId <= 0) {
+    return eventScores ?? {}
+  }
+  const compEvent = event as CompetitionEventName
+  const prevBoard = eventScores?.[compEvent] ?? {}
+  const prevVal = prevBoard[participantId] ?? 0
+  const nextVal = Math.max(0, absolute ? delta : prevVal + delta)
+  return {
+    ...(eventScores ?? {}),
+    [compEvent]: {
+      ...prevBoard,
+      [participantId]: nextVal,
+    },
+  }
+}
+
+/**
+ * Reinicia a 0 el marcador propio de una dinámica competitiva sin tocar Activaciones.
+ */
+export function resetEventScoreBoard(
+  eventScores: EventScoresMap | undefined,
+  event: EventName,
+): EventScoresMap {
+  if (event === 'Activaciones') return eventScores ?? {}
+  return {
+    ...(eventScores ?? {}),
+    [event as CompetitionEventName]: {},
+  }
+}
+
+/**
  * Obtiene el puntaje que debe mostrarse en un widget OBS considerando el estado de Congelados.
  */
 export function getObsVisibleScore(
   participant: Participant,
   mechanics: EventMechanicsState,
+  baseScore?: number,
 ): number {
   if (mechanics.frozen && participant.id in mechanics.frozenScores) {
     return mechanics.frozenScores[participant.id]
   }
-  return participant.score
+  return baseScore ?? participant.score
 }
 
 /**
@@ -597,7 +581,7 @@ export function pickSimulatedGiftSample(catalog: GiftCatalogItem[]): {
   gift: GiftCatalogItem
   donor: string
 } {
-  const fallback: GiftCatalogItem = { id: 1, name: 'Rosa', points: 100, category: 'Básico' }
+  const fallback: GiftCatalogItem = { id: 1, name: 'Rosa', points: 1, diamonds: 1, category: 'Básico' }
   if (catalog.length === 0) {
     return { gift: fallback, donor: SIMULATED_DONORS[0] }
   }

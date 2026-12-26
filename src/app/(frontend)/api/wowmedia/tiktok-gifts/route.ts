@@ -22,11 +22,11 @@ const SPANISH_TO_TIKTOK: Record<string, string[]> = {
   corazon: ['finger heart', 'heart me', 'heart', 'hand heart'],
   tiktok: ['tiktok'],
   helado: ['ice cream cone', 'ice cream'],
-  microfono: ['mic', 'microphone', 'singing mic'],
+  microfono: ['take the mic', 'singing mic', 'microphone', 'mic'],
   confeti: ['confetti'],
   perfume: ['perfume'],
   gafas: ['sunglasses', 'glasses'],
-  corona: ['crown', 'little crown', 'royal crown'],
+  corona: ['crown', 'tiktok crown', 'little crown', 'royal crown'],
   'fuego artificial': ['fireworks', 'firework'],
   diamante: ['diamond', 'diamond ring'],
   galaxia: ['galaxy'],
@@ -94,15 +94,24 @@ async function loadTikTokGifts(): Promise<GiftCache> {
     seenNames.add(normalizeText(name))
   }
 
-  // Priorizar regalos populares con nombres conocidos y ordenados por diamantes
+  // Priorizar regalos populares: primero coincidencias exactas de todos los candidatos y luego por inclusión
   const matchedByName: Record<string, TikTokRemoteGift> = {}
   for (const [esName, candidates] of Object.entries(SPANISH_TO_TIKTOK)) {
     let found: TikTokRemoteGift | undefined
     for (const cand of candidates) {
-      found =
-        parsed.find((g) => normalizeText(g.name) === cand) ??
-        parsed.find((g) => normalizeText(g.name).includes(cand))
+      found = parsed.find((g) => normalizeText(g.name) === cand)
       if (found) break
+    }
+    if (!found) {
+      for (const cand of candidates) {
+        const partialMatches = parsed
+          .filter((g) => normalizeText(g.name).includes(cand))
+          .sort((a, b) => a.name.length - b.name.length || a.diamonds - b.diamonds)
+        if (partialMatches.length > 0) {
+          found = partialMatches[0]
+          break
+        }
+      }
     }
     if (found) {
       matchedByName[esName] = found

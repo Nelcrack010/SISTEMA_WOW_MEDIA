@@ -1,7 +1,11 @@
 import 'server-only'
 
 import { getPayloadClient } from '@/lib/payload'
-import { createInitialLiveState, createInitialRooms } from '@/lib/wowmedia-defaults'
+import {
+  addToEventScores,
+  createInitialLiveState,
+  createInitialRooms,
+} from '@/lib/wowmedia-defaults'
 import type { GiftEvent, Participant, RoomInfo, WowmediaLiveState } from '@/types/wowmedia'
 
 const LIVE_STATE_KEY = 'wowmedia:live-state'
@@ -70,15 +74,9 @@ function normalizeLiveState(raw: Partial<WowmediaLiveState> | null): WowmediaLiv
     : defaults.participants
 
   const defaultRooms = createInitialRooms(participants)
-  let rooms: RoomInfo[]
-  if (Array.isArray(raw.rooms) && raw.rooms.length > 0) {
-    // Asegurar que las nuevas salas predeterminadas (sweetdance, Xman, Wowman, GirlDance) aparezcan si no existen
-    const existingIds = new Set(raw.rooms.map((r) => r.id.toLowerCase()))
-    const missingDefaults = defaultRooms.filter((r) => !existingIds.has(r.id.toLowerCase()))
-    rooms = [...raw.rooms, ...missingDefaults]
-  } else {
-    rooms = defaultRooms
-  }
+  // Respetar exactamente las salas guardadas sin re-agregar salas eliminadas
+  const rooms: RoomInfo[] =
+    Array.isArray(raw.rooms) && raw.rooms.length > 0 ? raw.rooms : defaultRooms
 
   return {
     ...defaults,
@@ -92,6 +90,8 @@ function normalizeLiveState(raw: Partial<WowmediaLiveState> | null): WowmediaLiv
     goals: { ...defaults.goals, ...(raw.goals ?? {}) },
     potato: { ...defaults.potato, ...(raw.potato ?? {}) },
     participants,
+    eventScores:
+      raw.eventScores && typeof raw.eventScores === 'object' ? raw.eventScores : {},
     giftCatalog:
       Array.isArray(raw.giftCatalog) && raw.giftCatalog.length > 0
         ? raw.giftCatalog
@@ -106,7 +106,7 @@ function normalizeLiveState(raw: Partial<WowmediaLiveState> | null): WowmediaLiv
             id: `hist-migrated-${ev.id}`,
             timestamp: raw.updatedAt ?? new Date().toISOString(),
             timeLabel: ev.time,
-            room: ev.room || raw.room || '@planawow',
+            room: ev.room || raw.room || '@sweetdance_wow',
             mode: (raw.activeEvent ?? 'Activaciones') as WowmediaLiveState['activeEvent'],
             round: 1,
             kind: ev.source === 'manual' ? ('gift_manual' as const) : ('gift_tiktok' as const),
@@ -210,9 +210,22 @@ function mergeNewerServerTikTokEvents(
     (h) => !existingHistoryIds.has(h.id) && (!h.externalId || !existingHistoryExtIds.has(h.externalId)),
   )
 
+  let mergedEventScores = clientState.eventScores ?? {}
+  if (clientState.activeEvent !== 'Activaciones') {
+    for (const [participantId, bonus] of bonusByParticipant.entries()) {
+      mergedEventScores = addToEventScores(
+        mergedEventScores,
+        clientState.activeEvent,
+        participantId,
+        bonus.points,
+      )
+    }
+  }
+
   return {
     ...clientState,
     participants: mergedParticipants,
+    eventScores: mergedEventScores,
     rooms: syncActiveRoomParticipants(clientState.rooms, clientState.room, mergedParticipants),
     giftEvents: [...missedServerEvents, ...clientState.giftEvents].slice(0, 200),
     collectionHistory: [...missedHistoryEntries, ...(clientState.collectionHistory ?? [])].slice(0, 1000),

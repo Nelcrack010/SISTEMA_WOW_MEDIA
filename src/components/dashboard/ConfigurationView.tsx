@@ -30,7 +30,13 @@ export function ConfigurationView({
   onAddParticipant: (
     user: string,
     name?: string,
-    meta?: { avatarUrl?: string; verified?: boolean },
+    meta?: {
+      avatarUrl?: string
+      verified?: boolean
+      isLive?: boolean
+      followers?: number
+      found?: boolean
+    },
   ) => void
   onUpdateParticipant: (id: number, patch: Partial<Participant>) => void
   onToggleParticipant: (id: number) => void
@@ -94,9 +100,12 @@ export function ConfigurationView({
     const trimmed = tiktokInput.trim().replace(/^@+/, '')
     if (!trimmed) return
 
-    let profile = lookupResult && lookupResult.username.toLowerCase() === trimmed.toLowerCase()
-      ? lookupResult
-      : null
+    let profile =
+      lookupResult &&
+      lookupResult.username.toLowerCase() === trimmed.toLowerCase() &&
+      lookupResult.avatarUrl
+        ? lookupResult
+        : null
 
     if (!profile) {
       setLookingUp(true)
@@ -120,6 +129,9 @@ export function ConfigurationView({
     onAddParticipant(finalHandle, profile?.found ? profile.displayName : undefined, {
       avatarUrl: profile?.avatarUrl,
       verified: profile?.verified,
+      isLive: profile?.isLive,
+      followers: profile?.followers,
+      found: profile?.found,
     })
     setTiktokInput('')
     setLookupResult(null)
@@ -174,7 +186,9 @@ export function ConfigurationView({
               <span>
                 <strong>{name}</strong>
                 <small>
-                  {name === 'Papa Quemada' ? 'Turno' : 'Duración'} {formatClock(state.configs[name].durationSeconds)}
+                  {name === 'Activaciones'
+                    ? 'Sin límite de tiempo'
+                    : `${name === 'Papa Quemada' ? 'Turno' : 'Duración'} ${formatClock(state.configs[name].durationSeconds)}`}
                   {name === competition ? ' · Editando' : ''}
                 </small>
               </span>
@@ -403,30 +417,40 @@ export function ConfigurationView({
 
           <div className="settings-section">
             <div className="section-title">
-              <h2>Tiempo y parámetros de {competition}</h2>
-              <p>Valores sincronizados directamente con el reloj en vivo y OBS</p>
+              <h2>
+                {competition === 'Activaciones'
+                  ? 'Parámetros de Activaciones'
+                  : `Tiempo y parámetros de ${competition}`}
+              </h2>
+              <p>
+                {competition === 'Activaciones'
+                  ? 'Reglas de multiplicador y capacidad para la sala activa'
+                  : 'Valores sincronizados directamente con el reloj en vivo y OBS'}
+              </p>
             </div>
 
             <div className="parameter-list">
-              <label>
-                <span>
-                  {competition === 'Papa Quemada'
-                    ? 'Tiempo por turno (MM:SS)'
-                    : 'Duración de ronda / bloque (MM:SS)'}
-                </span>
-                <input
-                  value={durationDraft ?? durationLabel}
-                  onChange={(e) => setDurationDraft(e.target.value)}
-                  onBlur={(e) => handleDurationCommit(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault()
-                      handleDurationCommit((e.target as HTMLInputElement).value)
-                    }
-                  }}
-                  placeholder="03:00"
-                />
-              </label>
+              {competition !== 'Activaciones' && (
+                <label>
+                  <span>
+                    {competition === 'Papa Quemada'
+                      ? 'Tiempo por turno (MM:SS)'
+                      : 'Duración de ronda / bloque (MM:SS)'}
+                  </span>
+                  <input
+                    value={durationDraft ?? durationLabel}
+                    onChange={(e) => setDurationDraft(e.target.value)}
+                    onBlur={(e) => handleDurationCommit(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        handleDurationCommit((e.target as HTMLInputElement).value)
+                      }
+                    }}
+                    placeholder="03:00"
+                  />
+                </label>
+              )}
 
               <label>
                 <span>Regalos para activar multiplicador x{cfg.multiplierFactor}</span>

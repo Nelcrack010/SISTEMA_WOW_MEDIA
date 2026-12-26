@@ -7,6 +7,7 @@ import {
   computeTopMvp,
   formatClock,
   getObsVisibleScore,
+  getParticipantEventScore,
 } from '@/lib/wowmedia-defaults'
 import type { EventName, Participant, TeamId, WowmediaLiveState } from '@/types/wowmedia'
 import { Avatar, WidgetPerson } from './ui'
@@ -34,7 +35,12 @@ export function ObsWidgetRenderer({
   const frozenActive = obsCfg.enableFogFreeze && mech.frozen
   const hideNames = !obsCfg.showNames
 
-  const getScore = (p: Participant) => getObsVisibleScore(p, obsCfg.enableFogFreeze ? mech : { ...mech, frozen: false })
+  const getScore = (p: Participant) =>
+    getObsVisibleScore(
+      p,
+      obsCfg.enableFogFreeze ? mech : { ...mech, frozen: false },
+      getParticipantEventScore(state, event, p),
+    )
 
   const styleClass = `obs-style-${obsCfg.style.toLowerCase()}`
   const scaleTransform = isFullscreenObs

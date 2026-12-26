@@ -13,7 +13,7 @@ import fs from 'fs'
 import http from 'http'
 import os from 'os'
 import path from 'path'
-import { appendCollectionHistory } from '@/lib/wowmedia-defaults'
+import { addToEventScores, appendCollectionHistory } from '@/lib/wowmedia-defaults'
 import { syncActiveRoomParticipants, updateLiveState } from '@/lib/wowmedia-store'
 import type { WowmediaLiveState, GiftCatalogItem } from '@/types/wowmedia'
 
@@ -546,9 +546,16 @@ async function applyGiftToState(
         externalId,
       })
 
+      // Mantener siempre Activaciones (p.score) y además sumar al marcador propio de la dinámica activa
+      const nextEventScores =
+        participant && state.activeEvent !== 'Activaciones'
+          ? addToEventScores(state.eventScores, state.activeEvent, participant.id, effectivePoints)
+          : state.eventScores
+
       return {
         ...state,
         participants: nextParticipants,
+        eventScores: nextEventScores,
         totalEventsCount: state.totalEventsCount + 1,
         giftEvents: [
           {
@@ -625,7 +632,18 @@ async function applyLikeToState(
         resultingScore: updatedTarget?.score,
       })
 
-      return { ...state, participants: nextParticipants, collectionHistory: nextHistory }
+      // Mantener siempre Activaciones (p.score) y además sumar al marcador propio de la dinámica activa
+      const nextEventScores =
+        state.activeEvent !== 'Activaciones'
+          ? addToEventScores(state.eventScores, state.activeEvent, participant.id, pointsEarned)
+          : state.eventScores
+
+      return {
+        ...state,
+        participants: nextParticipants,
+        eventScores: nextEventScores,
+        collectionHistory: nextHistory,
+      }
     })
   } catch (err) {
     console.error('[TikTok connector] Error aplicando likes al estado:', err)

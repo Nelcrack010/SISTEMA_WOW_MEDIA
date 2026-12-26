@@ -9,8 +9,8 @@ import { Button, Icon } from './ui'
  * Vista de reportes filtrada por sala de TikTok, rango de días, exportación CSV/PDF y ranking público.
  */
 export function ReportsView({ state }: { state: WowmediaLiveState }) {
-  const [selectedRoom, setSelectedRoom] = useState<string>(state.room || '@planawow')
-  const [appliedRoom, setAppliedRoom] = useState<string>(state.room || '@planawow')
+  const [selectedRoom, setSelectedRoom] = useState<string>(state.room || '@sweetdance_wow')
+  const [appliedRoom, setAppliedRoom] = useState<string>(state.room || '@sweetdance_wow')
   const [selectedDays, setSelectedDays] = useState<7 | 30 | 90>(7)
   const [appliedDays, setAppliedDays] = useState<7 | 30 | 90>(7)
   const [copiedCode, setCopiedCode] = useState(false)

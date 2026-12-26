@@ -63,7 +63,7 @@ export function ObsLiveWidget({
       setState((prev) => {
         const t = prev.timers[event]
         const m = prev.mechanics[event]
-        const tickT = t.status === 'running' && t.remainingSeconds > 0
+        const tickT = event !== 'Activaciones' && t.status === 'running' && t.remainingSeconds > 0
         const tickM = m.multiplierActive && m.multiplierSecondsLeft > 0
         if (!tickT && !tickM) return prev
 
