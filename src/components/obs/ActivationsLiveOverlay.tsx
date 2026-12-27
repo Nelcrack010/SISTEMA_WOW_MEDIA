@@ -36,6 +36,7 @@ export function ActivationsLiveOverlay({
   const frozenActive = obsCfg.enableFogFreeze && mech.frozen
   const multiplierActive = mech.multiplierActive
   const hideNames = !operatorMode && !obsCfg.showNames
+  const hideTelemetry = fogActive && !operatorMode
   const isCriticalCountdown = false
   const isFinished = timer.status === 'finished'
 
@@ -52,15 +53,18 @@ export function ActivationsLiveOverlay({
     )
   }
 
+  // Durante Niebla en OBS se mantiene orden estable por ID para no filtrar el ranking real
   const sortedParticipants = useMemo(
     () =>
       [...activeParticipants].sort((a, b) => {
-        const diff = getDisplayScore(b) - getDisplayScore(a)
-        if (diff !== 0) return diff
+        if (!hideTelemetry) {
+          const diff = getDisplayScore(b) - getDisplayScore(a)
+          if (diff !== 0) return diff
+        }
         return a.id - b.id
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [activeParticipants, mech.frozen, mech.frozenScores, obsCfg.enableFogFreeze, operatorMode],
+    [activeParticipants, hideTelemetry, mech.frozen, mech.frozenScores, obsCfg.enableFogFreeze, operatorMode],
   )
 
   const leaderScore = sortedParticipants[0] ? getDisplayScore(sortedParticipants[0]) : 0
@@ -233,7 +237,7 @@ export function ActivationsLiveOverlay({
                   </div>
                 </div>
 
-                {gainDelta ? (
+                {gainDelta && !hideTelemetry ? (
                   <span className="tt-gain-pop" key={`${p.id}-${gainDelta}`}>
                     +{gainDelta.toLocaleString('es-CO')}
                   </span>
@@ -243,8 +247,8 @@ export function ActivationsLiveOverlay({
 
             const rowClass = [
               'tt-vertical-row',
-              rank <= 3 ? `podium-${rank}` : '',
-              gainDelta ? 'is-scoring' : '',
+              !hideTelemetry && rank <= 3 ? `podium-${rank}` : '',
+              gainDelta && !hideTelemetry ? 'is-scoring' : '',
               onSelectParticipant ? 'is-interactive' : '',
             ]
               .filter(Boolean)
@@ -274,7 +278,8 @@ export function ActivationsLiveOverlay({
         <footer className="tt-act-footer">
           <Icon name="crown" size={11} />
           <span>
-            TOP MVP: <strong>{topMvp.donor}</strong> · {topMvp.points.toLocaleString('es-CO')} pts
+            TOP MVP: <strong>{hideTelemetry ? 'Oculto' : topMvp.donor}</strong>
+            {!hideTelemetry && ` · ${topMvp.points.toLocaleString('es-CO')} pts`}
           </span>
         </footer>
       )}

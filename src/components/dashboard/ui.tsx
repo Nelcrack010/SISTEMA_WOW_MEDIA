@@ -355,13 +355,8 @@ export function resolveGiftIconUrl(
   if (explicitUrl) return explicitUrl
   if (!catalog) return undefined
   const key = normalizeGiftKey(giftName)
-  return (
-    catalog.find((g) => normalizeGiftKey(g.name) === key)?.iconUrl ??
-    catalog.find(
-      (g) =>
-        normalizeGiftKey(g.name).includes(key) || key.includes(normalizeGiftKey(g.name)),
-    )?.iconUrl
-  )
+  if (!key) return undefined
+  return catalog.find((g) => normalizeGiftKey(g.name) === key)?.iconUrl
 }
 
 /**

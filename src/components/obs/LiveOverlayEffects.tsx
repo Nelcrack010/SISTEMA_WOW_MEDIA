@@ -146,6 +146,7 @@ export function useScoreGainFlash(
   depsKey: string,
 ): Record<number, number> {
   const prevScoresRef = useRef<Record<number, number> | null>(null)
+  const timersRef = useRef<Map<number, number>>(new Map())
   const [recentGains, setRecentGains] = useState<Record<number, number>>({})
 
   useEffect(() => {
@@ -165,22 +166,41 @@ export function useScoreGainFlash(
 
     prevScoresRef.current = nextSnapshot
 
-    if (Object.keys(gains).length > 0) {
-      setRecentGains((prev) => ({ ...prev, ...gains }))
-      const timerId = window.setTimeout(() => {
+    const gainEntries = Object.entries(gains)
+    if (gainEntries.length === 0) return
+
+    setRecentGains((prev) => ({ ...prev, ...gains }))
+
+    // Usar un temporizador independiente por participante para que nuevas actualizaciones no dejen "+pts" pegado
+    for (const [idKey] of gainEntries) {
+      const participantId = Number(idKey)
+      const prevTimer = timersRef.current.get(participantId)
+      if (prevTimer !== undefined) {
+        window.clearTimeout(prevTimer)
+      }
+      const nextTimer = window.setTimeout(() => {
+        timersRef.current.delete(participantId)
         setRecentGains((curr) => {
+          if (!(participantId in curr)) return curr
           const updated = { ...curr }
-          for (const idKey of Object.keys(gains)) {
-            delete updated[Number(idKey)]
-          }
+          delete updated[participantId]
           return updated
         })
       }, 1350)
-      return () => window.clearTimeout(timerId)
+      timersRef.current.set(participantId, nextTimer)
     }
-    return undefined
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [participants, depsKey])
+
+  useEffect(() => {
+    const timersMap = timersRef.current
+    return () => {
+      for (const timerId of timersMap.values()) {
+        window.clearTimeout(timerId)
+      }
+      timersMap.clear()
+    }
+  }, [])
 
   return recentGains
 }

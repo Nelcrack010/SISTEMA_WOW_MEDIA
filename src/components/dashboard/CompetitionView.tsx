@@ -407,7 +407,7 @@ export function CompetitionView({
           <Button icon="history" onClick={() => setShowHistoryModal(true)}>
             Historial Activaciones
           </Button>
-          <Button icon="rotate" onClick={() => onResetEventScores(mode)}>
+          <Button icon="rotate" disabled={!isActive} onClick={() => onResetEventScores(mode)}>
             Reiniciar {mode}
           </Button>
           <Button icon="monitor" onClick={() => setShowOverlayPreview(true)}>
@@ -417,7 +417,7 @@ export function CompetitionView({
             Editar participantes ({active.length})
           </Button>
           {active[0] && (
-            <Button icon="edit" onClick={() => onAdjust(active[0])}>
+            <Button icon="edit" disabled={!isActive} onClick={() => onAdjust(active[0])}>
               Ajuste manual
             </Button>
           )}

@@ -65,10 +65,15 @@ export function ReportsView({ state }: { state: WowmediaLiveState }) {
       s.winner,
       s.status,
     ])
+    const sanitizeCsvCell = (raw: string) => {
+      const value = String(raw)
+      const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value
+      return `"${safe.replaceAll('"', '""')}"`
+    }
     const csvContent =
       '\uFEFF' +
       [header, ...rows]
-        .map((row) => row.map((cell) => `"${String(cell).replaceAll('"', '""')}"`).join(','))
+        .map((row) => row.map((cell) => sanitizeCsvCell(cell)).join(','))
         .join('\n')
 
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' })
@@ -77,7 +82,7 @@ export function ReportsView({ state }: { state: WowmediaLiveState }) {
     link.href = url
     link.download = `wowmedia-reportes-${appliedRoom.replace('@', '')}-${appliedDays}d.csv`
     link.click()
-    URL.revokeObjectURL(url)
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
   function exportPdfPrint() {

@@ -817,8 +817,18 @@ export function GiftCatalogDrawer({
   }
 
   function updatePoints(id: number, nextPts: number) {
+    const safePts = Math.max(1, nextPts || 1)
     onSaveCatalog(
-      catalog.map((g) => (g.id === id ? { ...g, points: Math.max(1, nextPts || 1) } : g)),
+      catalog.map((g) =>
+        g.id === id
+          ? {
+              ...g,
+              points: safePts,
+              diamonds: safePts,
+              category: classifyGiftCategory(safePts),
+            }
+          : g,
+      ),
     )
   }
 

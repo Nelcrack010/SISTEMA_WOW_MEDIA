@@ -59,10 +59,7 @@ export function VsLiveOverlay({
   const rightPerson =
     activeParticipants.find(
       (p) => p.id === state.vs.rightParticipantId && p.id !== leftPerson?.id,
-    ) ??
-    activeParticipants.find((p) => p.id !== leftPerson?.id) ??
-    activeParticipants[1] ??
-    leftPerson
+    ) ?? activeParticipants.find((p) => p.id !== leftPerson?.id)
 
   const competitors = useMemo(
     () => [leftPerson, rightPerson].filter((p): p is Participant => Boolean(p)),
@@ -79,10 +76,11 @@ export function VsLiveOverlay({
     )
   }
 
+  const vsScoresKey = `${leftPerson ? getDisplayScore(leftPerson) : 0}-${rightPerson ? getDisplayScore(rightPerson) : 0}`
   const recentGains = useScoreGainFlash(
     competitors,
     getDisplayScore,
-    `${mech.frozen}-${operatorMode}-${Object.keys(mech.frozenScores).length}`,
+    `${vsScoresKey}-${mech.frozen}-${operatorMode}-${Object.keys(mech.frozenScores).length}`,
   )
 
   const roomEvents = useMemo(
@@ -121,7 +119,13 @@ export function VsLiveOverlay({
       return
     }
 
-    if (hideRankTelemetry || !leftPerson || !rightPerson) {
+    if (!leftPerson || !rightPerson) {
+      return
+    }
+
+    if (hideRankTelemetry) {
+      lastNonTieLeaderRef.current = null
+      setComebackAlert(null)
       return
     }
 
@@ -253,7 +257,7 @@ export function VsLiveOverlay({
           )}
         </div>
 
-        {gainDelta ? (
+        {gainDelta && !hideRankTelemetry ? (
           <span className={`tt-gain-pop side-${side}`} key={`${person.id}-${gainDelta}`}>
             +{gainDelta.toLocaleString('es-CO')}
           </span>
@@ -266,7 +270,7 @@ export function VsLiveOverlay({
       `side-${side}`,
       isLeader ? 'is-leader' : '',
       isComebackSide ? 'is-comeback' : '',
-      gainDelta ? 'is-scoring' : '',
+      gainDelta && !hideRankTelemetry ? 'is-scoring' : '',
       onSelectParticipant ? 'is-interactive' : '',
     ]
       .filter(Boolean)
@@ -428,21 +432,26 @@ export function VsLiveOverlay({
         <div className="tt-vs-bar-mvp-strip">
           <div className="tt-vs-bar-mvp-pill side-left">
             <span>Top A</span>
-            <strong>{topMvpLeft ? topMvpLeft.donor : 'Sin donador'}</strong>
-            {topMvpLeft && <small>{topMvpLeft.points.toLocaleString('es-CO')}</small>}
+            <strong>{hideRankTelemetry ? 'Oculto' : topMvpLeft ? topMvpLeft.donor : 'Sin donador'}</strong>
+            {!hideRankTelemetry && topMvpLeft && (
+              <small>{topMvpLeft.points.toLocaleString('es-CO')}</small>
+            )}
           </div>
 
           <div className="tt-vs-bar-footer">
             <Icon name="crown" size={10} />
             <span>
-              MVP: <strong>{topMvp.donor}</strong> · {topMvp.points.toLocaleString('es-CO')}
+              MVP: <strong>{hideRankTelemetry ? 'Oculto' : topMvp.donor}</strong>
+              {!hideRankTelemetry && ` · ${topMvp.points.toLocaleString('es-CO')}`}
             </span>
           </div>
 
           <div className="tt-vs-bar-mvp-pill side-right">
             <span>Top B</span>
-            <strong>{topMvpRight ? topMvpRight.donor : 'Sin donador'}</strong>
-            {topMvpRight && <small>{topMvpRight.points.toLocaleString('es-CO')}</small>}
+            <strong>{hideRankTelemetry ? 'Oculto' : topMvpRight ? topMvpRight.donor : 'Sin donador'}</strong>
+            {!hideRankTelemetry && topMvpRight && (
+              <small>{topMvpRight.points.toLocaleString('es-CO')}</small>
+            )}
           </div>
         </div>
       )}

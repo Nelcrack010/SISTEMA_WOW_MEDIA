@@ -554,7 +554,9 @@ export default function WowmediaDashboard({
           activeEv !== 'Activaciones' &&
           activeTimer.status === 'running' &&
           activeTimer.remainingSeconds > 0
-        const shouldTickMult = activeMech.multiplierActive && activeMech.multiplierSecondsLeft > 0
+        const isPaused = activeEv !== 'Activaciones' && activeTimer.status === 'paused'
+        const shouldTickMult =
+          !isPaused && activeMech.multiplierActive && activeMech.multiplierSecondsLeft > 0
 
         if (!shouldTickTimer && !shouldTickMult) {
           return prev
@@ -840,7 +842,26 @@ export default function WowmediaDashboard({
     wins?: number
     sourceLabel: string
   }) {
-    let flashedId = 0
+    const snap = stateRef.current
+    const snapRooms = syncRoomMembers(snap.rooms, snap.room, snap.participants)
+    const snapTargetRoom = snapRooms.find(
+      (r) => r.handle.toLowerCase() === payload.room.toLowerCase(),
+    )
+    const snapParticipants = snapTargetRoom?.participants ?? snap.participants
+    const userKey = payload.user.trim().toLowerCase()
+
+    // Priorizar coincidencia exacta por @usuario para evitar colisiones de IDs reutilizados
+    const resolvedTarget =
+      (userKey && userKey !== '—'
+        ? snapParticipants.find((p) => p.user.trim().toLowerCase() === userKey)
+        : undefined) ?? snapParticipants.find((p) => p.id === payload.participantId)
+
+    if (!resolvedTarget) {
+      showToast(`No se encontró a ${payload.name} en la sala ${payload.room}.`)
+      return
+    }
+
+    const matchedId = resolvedTarget.id
     forceImmediateSaveRef.current = true
     setState((prev) => {
       const currentRooms = syncRoomMembers(prev.rooms, prev.room, prev.participants)
@@ -849,23 +870,27 @@ export default function WowmediaDashboard({
       )
       const targetRoomHandle = targetRoomObj?.handle ?? prev.room
       const baseParticipants = targetRoomObj?.participants ?? prev.participants
-      const userKey = payload.user.trim().toLowerCase()
 
-      let matched = false
-      const updatedParticipants = baseParticipants.map((p) => {
-        const sameUser = userKey && userKey !== '—' && p.user.trim().toLowerCase() === userKey
-        if (!sameUser && p.id !== payload.participantId) return p
-        matched = true
-        flashedId = p.id
-        return {
-          ...p,
-          score: payload.score,
-          wins: typeof payload.wins === 'number' ? payload.wins : p.wins,
-          active: p.active || payload.score > 0,
-        }
-      })
+      const targetIndex =
+        (userKey && userKey !== '—'
+          ? baseParticipants.findIndex((p) => p.user.trim().toLowerCase() === userKey)
+          : -1) !== -1
+          ? baseParticipants.findIndex((p) => p.user.trim().toLowerCase() === userKey)
+          : baseParticipants.findIndex((p) => p.id === payload.participantId)
 
-      if (!matched) return prev
+      if (targetIndex === -1) return prev
+
+      const actualTargetId = baseParticipants[targetIndex].id
+      const updatedParticipants = baseParticipants.map((p, idx) =>
+        idx === targetIndex
+          ? {
+              ...p,
+              score: payload.score,
+              wins: typeof payload.wins === 'number' ? payload.wins : p.wins,
+              active: p.active || payload.score > 0,
+            }
+          : p,
+      )
 
       const restoredRooms = syncRoomMembers(currentRooms, targetRoomHandle, updatedParticipants)
       const nextHistory = appendCollectionHistory(prev.collectionHistory, {
@@ -873,7 +898,7 @@ export default function WowmediaDashboard({
         mode: prev.activeEvent,
         round: prev.timers[prev.activeEvent]?.round ?? 1,
         kind: 'backup_snapshot',
-        participantId: flashedId,
+        participantId: actualTargetId,
         participantName: payload.name,
         participantUser: payload.user,
         donorOrActor: user.name || 'Operador',
@@ -891,14 +916,10 @@ export default function WowmediaDashboard({
       }
     })
 
-    if (flashedId > 0) {
-      triggerFlash(flashedId)
-      showToast(
-        `Activaciones · ${payload.name} restaurado/a: ${payload.score.toLocaleString('es-CO')} pts.`,
-      )
-    } else {
-      showToast(`No se encontró a ${payload.name} en la sala ${payload.room}.`)
-    }
+    triggerFlash(matchedId)
+    showToast(
+      `Activaciones · ${payload.name} restaurado/a: ${payload.score.toLocaleString('es-CO')} pts.`,
+    )
   }
 
   /**
@@ -1101,12 +1122,26 @@ export default function WowmediaDashboard({
   }
 
   function handleAutoAssignRoomGifts() {
-    let matchedCount = 0
+    const snap = stateRef.current
+    const snapActivePlayers = snap.participants.filter((p) => p.active)
+    const previewMatchedCount = snap.giftEvents.filter((e) => {
+      if (e.participantId !== 0) return false
+      if (e.room && e.room.toLowerCase() !== snap.room.toLowerCase()) return false
+      const donorKey = e.donor.trim().toLowerCase()
+      return snapActivePlayers.some((p) => p.user.trim().toLowerCase() === donorKey)
+    }).length
+
+    if (previewMatchedCount === 0) {
+      showToast('Ningún regalo pendiente coincide con el @usuario de un participante activo.')
+      return
+    }
+
     forceImmediateSaveRef.current = true
     setState((prev) => {
       const activePlayers = prev.participants.filter((p) => p.active)
-      const bonusById = new Map<number, { points: number; gift: string; iconUrl?: string }>()
+      const bonusById = new Map<number, number>()
       const matchedItems: Array<{ donor: string; gift: string; points: number; matchId: number; matchName: string; matchUser: string }> = []
+      let matchedCount = 0
 
       const nextEvents = prev.giftEvents.map((e) => {
         if (e.participantId !== 0) return e
@@ -1116,15 +1151,7 @@ export default function WowmediaDashboard({
         if (!match) return e
 
         matchedCount += 1
-        const catalogIcon = prev.giftCatalog.find(
-          (g) => normalizeGiftKey(g.name) === normalizeGiftKey(e.gift),
-        )?.iconUrl
-        const prevBonus = bonusById.get(match.id) ?? { points: 0, gift: e.gift, iconUrl: catalogIcon }
-        bonusById.set(match.id, {
-          points: prevBonus.points + e.points,
-          gift: e.gift,
-          iconUrl: catalogIcon ?? prevBonus.iconUrl,
-        })
+        bonusById.set(match.id, (bonusById.get(match.id) ?? 0) + e.points)
         matchedItems.push({
           donor: e.donor,
           gift: e.gift,
@@ -1138,14 +1165,13 @@ export default function WowmediaDashboard({
 
       if (matchedCount === 0) return prev
 
+      // Preservar el icono activador (p.gift / p.giftIconUrl) asignado a cada participante
       const nextParticipants = prev.participants.map((p) => {
-        const b = bonusById.get(p.id)
-        if (!b) return p
+        const bonusPoints = bonusById.get(p.id)
+        if (!bonusPoints) return p
         return {
           ...p,
-          score: p.score + b.points,
-          gift: b.gift,
-          giftIconUrl: b.iconUrl ?? p.giftIconUrl,
+          score: p.score + bonusPoints,
         }
       })
 
@@ -1170,8 +1196,8 @@ export default function WowmediaDashboard({
       const activeMech = prev.mechanics[prev.activeEvent]
       let nextEventScores = prev.eventScores
       if (prev.activeEvent !== 'Activaciones') {
-        for (const [pId, b] of bonusById.entries()) {
-          nextEventScores = addToEventScores(nextEventScores, prev.activeEvent, pId, b.points)
+        for (const [pId, bonusPoints] of bonusById.entries()) {
+          nextEventScores = addToEventScores(nextEventScores, prev.activeEvent, pId, bonusPoints)
         }
       }
       const updated = checkAndAdvanceGoalLevel(prev, nextParticipants, nextEventScores)
@@ -1190,9 +1216,7 @@ export default function WowmediaDashboard({
     })
 
     showToast(
-      matchedCount > 0
-        ? `${matchedCount} ${matchedCount === 1 ? 'regalo auto-asignado' : 'regalos auto-asignados'} por @usuario.`
-        : 'Ningún regalo pendiente coincide con el @usuario de un participante activo.',
+      `${previewMatchedCount} ${previewMatchedCount === 1 ? 'regalo auto-asignado' : 'regalos auto-asignados'} por @usuario.`,
     )
   }
 
@@ -1573,12 +1597,20 @@ export default function WowmediaDashboard({
       const fallbackLeft = activeIds[0] ?? 0
       const fallbackRight = activeIds[1] ?? 0
 
+      const clearedMechanics = Object.fromEntries(
+        Object.entries(prev.mechanics).map(([evKey, mech]) => [
+          evKey,
+          { ...mech, frozen: false, frozenScores: {} },
+        ]),
+      ) as WowmediaLiveState['mechanics']
+
       return {
         ...prev,
         room: targetRoom.handle,
         rooms: nextRooms,
         participants: nextParticipants,
         eventScores: {},
+        mechanics: clearedMechanics,
         vs: {
           ...prev.vs,
           leftParticipantId: activeIds.includes(prev.vs.leftParticipantId)
@@ -1843,10 +1875,8 @@ export default function WowmediaDashboard({
       if (!currentEvent || currentEvent.participantId === nextParticipantId) return prev
 
       // Usar los puntos exactos ya registrados del evento para evitar doble multiplicación al reasignar
+      // y preservar el icono activador (p.gift / p.giftIconUrl) asignado a cada participante
       const exactPoints = currentEvent.points
-      const giftIcon = prev.giftCatalog.find(
-        (g) => normalizeGiftKey(g.name) === normalizeGiftKey(currentEvent.gift),
-      )?.iconUrl
 
       const nextParticipants = prev.participants.map((p) => {
         if (p.id === currentEvent.participantId) {
@@ -1856,8 +1886,6 @@ export default function WowmediaDashboard({
           return {
             ...p,
             score: p.score + exactPoints,
-            gift: currentEvent.gift,
-            giftIconUrl: giftIcon ?? p.giftIconUrl,
           }
         }
         return p
@@ -2108,14 +2136,28 @@ export default function WowmediaDashboard({
       if (action === 'finished') {
         const activePlayers = prev.participants
           .filter((p) => p.active)
-          .sort((a, b) => b.score - a.score)
-        const totalDiamonds = activePlayers.reduce((sum, p) => sum + p.score, 0)
+          .sort(
+            (a, b) =>
+              getParticipantEventScore(prev, event, b) -
+              getParticipantEventScore(prev, event, a),
+          )
+        const totalDiamonds = activePlayers.reduce(
+          (sum, p) => sum + getParticipantEventScore(prev, event, p),
+          0,
+        )
         const topWinner = activePlayers[0]?.name ?? 'Sin ganadora'
-        const breakdown = buildParticipantBreakdown(prev.participants)
+        const breakdown = activePlayers.map((p) => ({
+          id: p.id,
+          name: p.name,
+          user: p.user,
+          score: getParticipantEventScore(prev, event, p),
+          wins: p.wins,
+        }))
         const nowLabel = new Date().toLocaleTimeString('es-CO', {
           hour: '2-digit',
           minute: '2-digit',
         })
+        const roomKey = prev.room.trim().toLowerCase()
         const newSession = {
           id: `ses-${Date.now()}`,
           dateLabel: `Hoy ${nowLabel} · Fin ${event}`,
@@ -2125,7 +2167,11 @@ export default function WowmediaDashboard({
           diamonds: totalDiamonds,
           winner: topWinner,
           status: 'Completada' as const,
-          unassignedCount: prev.giftEvents.filter((g) => g.participantId === 0).length,
+          unassignedCount: prev.giftEvents.filter(
+            (g) =>
+              g.participantId === 0 &&
+              (!g.room || g.room.trim().toLowerCase() === roomKey),
+          ).length,
           eventsCount: prev.totalEventsCount,
           reason: `Finalización de ${event} (Ronda ${curr.round})`,
           participantBreakdown: breakdown,
@@ -2918,7 +2964,14 @@ export default function WowmediaDashboard({
         <Button
           tone="danger"
           disabled={!state.connected}
-          onClick={() => setState((prev) => ({ ...prev, connected: false }))}
+          onClick={() => {
+            setState((prev) => ({ ...prev, connected: false }))
+            void fetch('/api/wowmedia/tiktok', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'disconnect' }),
+            }).catch(() => {})
+          }}
         >
           Detener recolección
         </Button>
@@ -2983,13 +3036,16 @@ export default function WowmediaDashboard({
 
       {adjusting && (() => {
         const livePerson = state.participants.find((p) => p.id === adjusting.id) || adjusting
+        const isEditingActive = state.selectedEvent === state.activeEvent
         return (
           <AdjustmentPanel
             participant={livePerson}
             currentScore={getParticipantEventScore(state, state.selectedEvent, livePerson)}
             modeLabel={state.selectedEvent}
-            multiplierActive={state.mechanics[state.activeEvent].multiplierActive}
-            multiplierFactor={state.mechanics[state.activeEvent].multiplierFactor}
+            multiplierActive={
+              isEditingActive ? state.mechanics[state.selectedEvent].multiplierActive : false
+            }
+            multiplierFactor={state.mechanics[state.selectedEvent].multiplierFactor}
             onClose={() => setAdjusting(null)}
             onApply={handleAdjustParticipantScore}
           />

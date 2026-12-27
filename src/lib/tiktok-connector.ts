@@ -443,7 +443,10 @@ export async function applyTikTokEvent(event: TikTokWorkerEvent): Promise<void> 
             room: existingRoom?.handle ?? targetHandle,
             rooms: nextRooms,
             participants: nextParticipants,
-            eventScores: {},
+            eventScores:
+              current.room.trim().toLowerCase() === targetHandle.toLowerCase()
+                ? current.eventScores
+                : {},
             connected: true,
           }
         })
@@ -491,18 +494,32 @@ export async function applyTikTokEvent(event: TikTokWorkerEvent): Promise<void> 
   }
 }
 
+function normalizeGiftKey(name: string): string {
+  return name
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+}
+
 function matchGiftInCatalog(
+  giftId: number,
   giftName: string,
   catalog: GiftCatalogItem[],
 ): GiftCatalogItem | null {
-  const name = giftName.toLowerCase().trim()
-  return (
-    catalog.find((g) => g.name.toLowerCase() === name) ??
-    catalog.find(
-      (g) => name.includes(g.name.toLowerCase()) || g.name.toLowerCase().includes(name),
-    ) ??
-    null
-  )
+  // Priorizar coincidencia exacta por ID oficial de TikTok para evitar confundir nombres similares
+  if (giftId > 0) {
+    const byId = catalog.find(
+      (g) => g.tiktokGiftId === giftId && !/\b[x×]\s*\d+\b/i.test(g.name),
+    )
+    if (byId) return byId
+    const anyById = catalog.find((g) => g.tiktokGiftId === giftId)
+    if (anyById) return anyById
+  }
+
+  const key = normalizeGiftKey(giftName)
+  if (!key) return null
+  return catalog.find((g) => normalizeGiftKey(g.name) === key) ?? null
 }
 
 async function applyGiftToState(
@@ -510,9 +527,11 @@ async function applyGiftToState(
 ): Promise<void> {
   try {
     await updateLiveState((state) => {
-      const catalogItem = matchGiftInCatalog(event.giftName, state.giftCatalog)
-      const pointsPerUnit = catalogItem?.points ?? Math.max(1, event.points)
-      const totalPoints = event.repeatCount > 1 ? pointsPerUnit * event.repeatCount : pointsPerUnit
+      const catalogItem = matchGiftInCatalog(event.giftId, event.giftName, state.giftCatalog)
+      const repeatCount = Math.max(1, event.repeatCount || 1)
+      const fallbackUnitPoints = event.points > 0 ? Math.max(1, Math.round(event.points / repeatCount)) : 1
+      const pointsPerUnit = catalogItem?.points ?? fallbackUnitPoints
+      const totalPoints = pointsPerUnit * repeatCount
 
       const donorHandle = `@${event.username}`
       const participant =
@@ -524,14 +543,13 @@ async function applyGiftToState(
       const multiplier = activeMech.multiplierActive ? activeMech.multiplierFactor : 1
       const effectivePoints = totalPoints * multiplier
 
+      // Preservar el icono activador (p.gift / p.giftIconUrl) asignado al participante
       const nextParticipants = participant
         ? state.participants.map((p) =>
             p.id === participant.id
               ? {
                   ...p,
                   score: p.score + effectivePoints,
-                  gift: catalogItem?.name ?? event.giftName,
-                  giftIconUrl: catalogItem?.iconUrl ?? p.giftIconUrl,
                   avatarUrl: p.avatarUrl || event.avatarUrl,
                   name: p.name || event.displayName,
                 }
