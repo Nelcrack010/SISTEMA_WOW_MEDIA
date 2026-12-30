@@ -11,7 +11,12 @@ import {
   getOverlayScaleStyle,
   useScoreGainFlash,
 } from '@/components/obs/LiveOverlayEffects'
-import { computeTopMvp, filterRoomGiftEvents, formatClock } from '@/lib/wowmedia-defaults'
+import {
+  computeTopMvp,
+  filterRoomGiftEvents,
+  formatClock,
+  resolveMultiPkParticipants,
+} from '@/lib/wowmedia-defaults'
 import type { Participant, WowmediaLiveState } from '@/types/wowmedia'
 
 const SEGMENT_COLORS = ['#fe2c55', '#25f4ee', '#fbbf24', '#a855f7', '#10b981', '#3b82f6']
@@ -47,32 +52,47 @@ export function MultiPkLiveOverlay({
     timer.status === 'running' && timer.remainingSeconds > 0 && timer.remainingSeconds <= 10
   const isFinished = timer.status === 'finished'
 
-  const activeParticipants = useMemo(
-    () => state.participants.filter((p) => p.active),
-    [state.participants],
+  const multiPkResolved = useMemo(
+    () => resolveMultiPkParticipants(state),
+    [state.participants, state.multiPk],
   )
+  const activeParticipants = multiPkResolved.assigned
 
   const getScore = (p: Participant) =>
     getOverlayDisplayScore(state, 'Multi PK', p, obsCfg, mech, operatorMode)
 
+  // Durante Niebla en OBS se mantiene orden estable por ID para no revelar el ranking real
   const sortedParticipants = useMemo(
     () =>
       [...activeParticipants].sort((a, b) => {
-        const diff = getScore(b) - getScore(a)
-        return diff !== 0 ? diff : a.id - b.id
+        if (!hideTelemetry) {
+          const diff = getScore(b) - getScore(a)
+          if (diff !== 0) return diff
+        }
+        return a.id - b.id
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [activeParticipants, state.eventScores, mech.frozen, mech.frozenScores, obsCfg.enableFogFreeze, operatorMode],
+    [
+      activeParticipants,
+      hideTelemetry,
+      state.eventScores,
+      mech.frozen,
+      mech.frozenScores,
+      obsCfg.enableFogFreeze,
+      operatorMode,
+    ],
   )
 
   const visibleList = sortedParticipants.slice(0, 8)
+  const hiddenCount = Math.max(0, sortedParticipants.length - visibleList.length)
   const top6 = visibleList.slice(0, 6)
   const totalShare = top6.reduce((sum, p) => sum + getScore(p), 0)
 
+  const multiPkScoresKey = visibleList.map((p) => `${p.id}:${getScore(p)}`).join(',')
   const recentGains = useScoreGainFlash(
     visibleList,
     getScore,
-    `${mech.frozen}-${operatorMode}-${Object.keys(mech.frozenScores).length}`,
+    `${multiPkScoresKey}-${mech.frozen}-${operatorMode}-${Object.keys(mech.frozenScores).length}`,
   )
 
   const roomEvents = useMemo(
@@ -82,7 +102,7 @@ export function MultiPkLiveOverlay({
   const topMvp = useMemo(() => computeTopMvp(roomEvents), [roomEvents])
 
   const stateClasses = buildOverlayStageClasses({
-    variantClass: 'tt-multipk-stage',
+    variantClass: 'tt-multipk-stage tt-multipk-bar-stage',
     obsCfg,
     effectsEnabled,
     fogActive,
@@ -94,10 +114,18 @@ export function MultiPkLiveOverlay({
     operatorMode,
   })
 
+  const rowCount = Math.max(1, visibleList.length)
+  const preferredWidth = Math.max(520, rowCount * 120)
+  const baseScaleStyle = getOverlayScaleStyle(obsCfg.scale, isFullscreenObs, operatorMode)
+
   return (
     <div
       className={stateClasses}
-      style={getOverlayScaleStyle(obsCfg.scale, isFullscreenObs, operatorMode)}
+      style={{
+        ...baseScaleStyle,
+        width: `${preferredWidth}px`,
+        maxWidth: isFullscreenObs ? 'calc(100vw - 16px)' : '100%',
+      }}
     >
       <LiveOverlayEffectLayers
         effectsEnabled={effectsEnabled}
@@ -116,6 +144,7 @@ export function MultiPkLiveOverlay({
             <small>
               {state.room} · {activeParticipants.length}{' '}
               {activeParticipants.length === 1 ? 'competidor' : 'competidores'}
+              {hiddenCount > 0 ? ` · +${hiddenCount} en reserva` : ''}
             </small>
           </div>
         </div>
@@ -133,19 +162,19 @@ export function MultiPkLiveOverlay({
 
       {visibleList.length === 0 ? (
         <div className="tt-empty-card">
-          <strong>Sin participantes activos para Multi PK</strong>
-          <span>Habilita cuentas en Participantes para mostrar el marcador.</span>
+          <strong>Sin participantes asignados en Multi PK</strong>
+          <span>Arrastra competidoras a los puestos de Multi PK para mostrar el marcador.</span>
         </div>
       ) : (
         <>
-          <div className="tt-multipk-bar" aria-label="Dominio en vivo">
+          <div className="tt-multipk-bar" aria-label="Puntos acumulados en vivo">
             {top6.map((p, idx) => {
               const val = getScore(p)
+              const realPct =
+                totalShare > 0 ? (val / totalShare) * 100 : 100 / top6.length
               const widthPct = hideTelemetry
                 ? 100 / top6.length
-                : totalShare > 0
-                  ? Math.max(8, (val / totalShare) * 100)
-                  : 100 / top6.length
+                : Math.max(8, realPct)
               return (
                 <span
                   key={p.id}
@@ -154,14 +183,18 @@ export function MultiPkLiveOverlay({
                     width: `${widthPct}%`,
                     background: SEGMENT_COLORS[idx % SEGMENT_COLORS.length],
                   }}
+                  title={hideTelemetry ? 'Oculto por Niebla' : `${p.name}: ${val.toLocaleString('es-CO')} pts`}
                 >
-                  {hideTelemetry ? '?' : `${Math.round(widthPct)}%`}
+                  {hideTelemetry ? '?' : `${val.toLocaleString('es-CO')} pts`}
                 </span>
               )
             })}
           </div>
 
-          <div className="tt-multipk-grid">
+          <div
+            className="tt-multipk-grid"
+            style={{ '--multipk-cols': rowCount } as React.CSSProperties}
+          >
             {visibleList.map((p, idx) => {
               const rank = idx + 1
               const score = getScore(p)
@@ -208,7 +241,9 @@ export function MultiPkLiveOverlay({
 
                   <div className="tt-multipk-card-foot">
                     {obsCfg.showWinsMvp ? (
-                      <span className="tt-multipk-wins">{p.wins}w</span>
+                      <span className="tt-multipk-wins" title="Partidas ganadas">
+                        <Icon name="trophy" size={9} /> {p.wins}
+                      </span>
                     ) : (
                       <span />
                     )}
@@ -230,7 +265,7 @@ export function MultiPkLiveOverlay({
                     </div>
                   </div>
 
-                  {gainDelta ? (
+                  {gainDelta && !hideTelemetry ? (
                     <span className="tt-gain-pop" key={`${p.id}-${gainDelta}`}>
                       +{gainDelta.toLocaleString('es-CO')}
                     </span>
@@ -240,8 +275,8 @@ export function MultiPkLiveOverlay({
 
               const cardClass = [
                 'tt-multipk-card',
-                rank <= 3 ? `podium-${rank}` : '',
-                gainDelta ? 'is-scoring' : '',
+                !hideTelemetry && rank <= 3 ? `podium-${rank}` : '',
+                gainDelta && !hideTelemetry ? 'is-scoring' : '',
                 onSelectParticipant ? 'is-interactive' : '',
               ]
                 .filter(Boolean)
@@ -271,7 +306,8 @@ export function MultiPkLiveOverlay({
         <footer className="tt-act-footer">
           <Icon name="crown" size={11} />
           <span>
-            TOP MVP: <strong>{topMvp.donor}</strong> · {topMvp.points.toLocaleString('es-CO')} pts
+            TOP MVP: <strong>{hideTelemetry ? 'Oculto' : topMvp.donor}</strong>
+            {!hideTelemetry && ` · ${topMvp.points.toLocaleString('es-CO')} pts`}
           </span>
         </footer>
       )}

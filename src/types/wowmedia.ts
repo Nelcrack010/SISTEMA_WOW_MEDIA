@@ -57,13 +57,18 @@ export type TikTokRemoteGift = {
 export type GiftEvent = {
   id: number
   donor: string
+  donorName?: string
   gift: string
+  giftIconUrl?: string
   points: number
   time: string
   participantId: number
   room: string
   source?: 'tiktok' | 'manual'
   externalId?: string
+  tiktokGiftId?: number
+  receiverUser?: string
+  receiverName?: string
 }
 
 export type EventTimerState = {
@@ -122,6 +127,11 @@ export type VsState = {
   leftParticipantId: number
   rightParticipantId: number
   revanchasCount: number
+}
+
+export type MultiPkState = {
+  slotsCount: number
+  participantIds: number[]
 }
 
 export type GoalsState = {
@@ -219,6 +229,8 @@ export type WowmediaLiveState = {
   activeEvent: EventName
   selectedEvent: EventName
   participants: Participant[]
+  autoAssignTargetId?: number | null
+  donorAutoAssignRules?: Record<string, number>
   eventScores?: EventScoresMap
   giftCatalog: GiftCatalogItem[]
   giftEvents: GiftEvent[]
@@ -227,6 +239,7 @@ export type WowmediaLiveState = {
   configs: Record<EventName, EventConfigItem>
   obsWidgets: Record<EventName, ObsWidgetConfig>
   vs: VsState
+  multiPk?: MultiPkState
   goals: GoalsState
   potato: PotatoState
   rankingCode: string

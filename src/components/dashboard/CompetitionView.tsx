@@ -10,6 +10,7 @@ import {
   filterRoomGiftEvents,
   getParticipantEventScore,
   getTeamNames,
+  resolveMultiPkParticipants,
 } from '@/lib/wowmedia-defaults'
 import type {
   EventMechanicsState,
@@ -17,6 +18,7 @@ import type {
   Participant,
   SessionReportRecord,
   TeamId,
+  TikTokRemoteGift,
   TimerStatus,
   WidgetStyle,
   WowmediaLiveState,
@@ -26,6 +28,7 @@ import {
   type RestoreManyRow,
   type RestoreParticipantPayload,
 } from './HistoryModal'
+import { LiveGiftsMiniPanel } from './LiveGiftsMiniPanel'
 import { ObsWidgetRenderer } from './ObsWidgetRenderer'
 import { Avatar, Button, EditableTimer, Icon, ObsUrl, WidgetPerson } from './ui'
 
@@ -35,6 +38,7 @@ function GameControls({
   status,
   mech,
   onTimerControl,
+  onResetEventScores,
   onToggleFog,
   onToggleFreeze,
   onActivateMultiplier,
@@ -44,6 +48,7 @@ function GameControls({
   status: TimerStatus
   mech: EventMechanicsState
   onTimerControl: (event: EventName, action: TimerStatus) => void
+  onResetEventScores: (event: EventName) => void
   onToggleFog: (event: EventName) => void
   onToggleFreeze: (event: EventName) => void
   onActivateMultiplier: (event: EventName) => void
@@ -85,9 +90,32 @@ function GameControls({
         </span>
       </div>
 
+      {status === 'finished' && (
+        <div className="round-finished-banner" role="status">
+          <div>
+            <strong>Tiempo finalizado · {event}</strong>
+            <span>
+              Todo lo recaudado ya quedó guardado en la tabla de clasificación de Activaciones.
+            </span>
+          </div>
+          <Button
+            tone="primary"
+            icon="rotate"
+            disabled={!isActive}
+            onClick={() => onResetEventScores(event)}
+          >
+            Reiniciar {event} a 0
+          </Button>
+        </div>
+      )}
+
       <div className="control-buttons compact-controls">
-        <Button icon="rotate" disabled={!isActive} onClick={() => onTimerControl(event, 'idle')}>
-          Listo
+        <Button
+          icon="rotate"
+          disabled={!isActive}
+          onClick={() => onResetEventScores(event)}
+        >
+          Reiniciar a 0
         </Button>
         <Button
           tone="primary"
@@ -168,6 +196,10 @@ export function CompetitionView({
   onActivateMultiplier,
   onSetVsCompetitor,
   onSwapVsCompetitors,
+  onSetMultiPkCount,
+  onSetMultiPkSlot,
+  onFillMultiPkSlots,
+  onClearMultiPkSlots,
   onResetEventScores,
   onSaveSnapshot,
   onRestoreSnapshot,
@@ -181,6 +213,11 @@ export function CompetitionView({
   onUpdateGoals,
   onAdvanceGoalLevel,
   onPotatoAction,
+  remoteGifts = [],
+  onAssignGift,
+  onAutoAssignRoomGifts,
+  onLinkAllFromDonor,
+  onRemoveDonorRule,
 }: {
   mode: EventName
   state: WowmediaLiveState
@@ -197,6 +234,10 @@ export function CompetitionView({
   onActivateMultiplier: (event: EventName) => void
   onSetVsCompetitor: (side: 'left' | 'right', participantId: number) => void
   onSwapVsCompetitors: () => void
+  onSetMultiPkCount: (count: number) => void
+  onSetMultiPkSlot: (slotIndex: number, participantId: number) => void
+  onFillMultiPkSlots: () => void
+  onClearMultiPkSlots: () => void
   onResetEventScores: (event: EventName) => void
   onSaveSnapshot: (mode: EventName) => void
   onRestoreSnapshot: (session: SessionReportRecord) => void
@@ -210,6 +251,11 @@ export function CompetitionView({
   onUpdateGoals: (patch: Partial<WowmediaLiveState['goals']>) => void
   onAdvanceGoalLevel: () => void
   onPotatoAction: (action: 'next' | 'eliminate' | 'save' | 'reset' | 'setTurn', targetId?: number) => void
+  remoteGifts?: TikTokRemoteGift[]
+  onAssignGift: (eventId: number, participantId: number) => void
+  onAutoAssignRoomGifts: () => void
+  onLinkAllFromDonor: (donorHandle: string, participantId: number) => void
+  onRemoveDonorRule: (donorKey: string) => void
 }) {
   const [customGoalInput, setCustomGoalInput] = useState(String(state.goals.libreTarget))
   const [showOverlayPreview, setShowOverlayPreview] = useState(false)
@@ -217,11 +263,13 @@ export function CompetitionView({
   const [simulateTikTokView, setSimulateTikTokView] = useState(false)
   const [dragOverSide, setDragOverSide] = useState<'left' | 'right' | null>(null)
   const [dragInvalidSide, setDragInvalidSide] = useState<'left' | 'right' | null>(null)
+  const [multiPkDragOverSlot, setMultiPkDragOverSlot] = useState<number | null>(null)
   const [goalDragOver, setGoalDragOver] = useState(false)
   const [vsNotice, setVsNotice] = useState<string | null>(null)
   const vsDragRef = useRef<{ participantId: number; source: 'roster' | 'left' | 'right' } | null>(
     null,
   )
+  const multiPkDragRef = useRef<{ participantId: number; fromSlot: number | null } | null>(null)
   const goalDragParticipantRef = useRef<number | null>(null)
 
   function showVsWarning(msg: string) {
@@ -542,9 +590,14 @@ export function CompetitionView({
                         draggable
                         onDragStart={(e) => handleVsDragStart(e, vsLeft.id, 'left')}
                         onDragEnd={handleVsDragEnd}
+                        disabled={!isActive}
                         className="person-adjust vs-draggable-card"
                         onClick={() => onAdjust(vsLeft)}
-                        title="Clic para ajustar puntos · arrastra al otro lado para intercambiar"
+                        title={
+                          isActive
+                            ? 'Clic para ajustar puntos · arrastra al otro lado para intercambiar'
+                            : 'Activa VS para ajustar puntos'
+                        }
                       >
                         <WidgetPerson person={vsLeft} rank={vsMetrics.leader === 'left' ? 1 : 2} />
                       </button>
@@ -620,9 +673,14 @@ export function CompetitionView({
                         draggable
                         onDragStart={(e) => handleVsDragStart(e, vsRight.id, 'right')}
                         onDragEnd={handleVsDragEnd}
+                        disabled={!isActive}
                         className="person-adjust vs-draggable-card"
                         onClick={() => onAdjust(vsRight)}
-                        title="Clic para ajustar puntos · arrastra al otro lado para intercambiar"
+                        title={
+                          isActive
+                            ? 'Clic para ajustar puntos · arrastra al otro lado para intercambiar'
+                            : 'Activa VS para ajustar puntos'
+                        }
                       >
                         <WidgetPerson person={vsRight} rank={vsMetrics.leader === 'right' ? 1 : 2} />
                       </button>
@@ -673,16 +731,51 @@ export function CompetitionView({
                 status={timer.status}
                 mech={mech}
                 onTimerControl={onTimerControl}
+                onResetEventScores={onResetEventScores}
                 onToggleFog={onToggleFog}
                 onToggleFreeze={onToggleFreeze}
                 onActivateMultiplier={onActivateMultiplier}
               />
+
+              <LiveGiftsMiniPanel
+                state={state}
+                modeLabel="VS"
+                isActive={isActive}
+                priorityParticipantIds={[vsLeft?.id, vsRight?.id].filter(
+                  (id): id is number => Boolean(id),
+                )}
+                remoteGifts={remoteGifts}
+                onAssignGift={onAssignGift}
+                onAutoAssignRoomGifts={onAutoAssignRoomGifts}
+                onLinkAllFromDonor={onLinkAllFromDonor}
+                onRemoveDonorRule={onRemoveDonorRule}
+              />
             </>
           )}
 
-          {mode === 'Multi PK' && (
-            <>
-              <div className="game-toolbar">
+          {mode === 'Multi PK' && (() => {
+            const multiPk = resolveMultiPkParticipants({
+              participants: active,
+              multiPk: state.multiPk,
+            })
+            const assignedSorted = [...multiPk.assigned].sort(
+              (a, b) => b.score - a.score || a.id - b.id,
+            )
+            const assignedTotal = assignedSorted.reduce((sum, p) => sum + p.score, 0)
+            const assignToFirstFreeSlot = (participantId: number) => {
+              if (multiPk.slots.some((s) => s?.id === participantId)) return
+              const freeIdx = multiPk.slots.findIndex((s) => !s)
+              if (freeIdx !== -1) {
+                onSetMultiPkSlot(freeIdx, participantId)
+              } else {
+                onSetMultiPkSlot(multiPk.slotsCount - 1, participantId)
+              }
+            }
+
+            return (
+            <div className="multipk-studio">
+              {/* 1. Cabecera: reloj, ronda y apariencia */}
+              <div className="multipk-top-card">
                 <div className="round-timer-group">
                   <EditableTimer
                     label={`RONDA ${timer.round}`}
@@ -693,7 +786,7 @@ export function CompetitionView({
                   />
                   <div className="round-stepper">
                     <button type="button" onClick={() => onChangeRound('Multi PK', -1)}>
-                      - Ronda
+                      − Ronda
                     </button>
                     <button type="button" onClick={() => onChangeRound('Multi PK', 1)}>
                       + Ronda
@@ -715,51 +808,331 @@ export function CompetitionView({
                 </div>
               </div>
 
-              <div className="multi-people">
-                {sortedActive.slice(0, 12).map((p, i) => (
-                  <button
-                    type="button"
-                    className="person-adjust"
-                    key={p.id}
-                    onClick={() => onAdjust(p)}
-                  >
-                    <WidgetPerson person={p} rank={i + 1} />
-                  </button>
-                ))}
-              </div>
+              {/* 2. Bloque de configuración de puestos + pool arrastrable */}
+              <section className="multipk-section-card">
+                <div className="multipk-section-head">
+                  <div className="multipk-section-title">
+                    <span className="multipk-step-badge">1</span>
+                    <div>
+                      <strong>Configura los puestos y elige quién compite</strong>
+                      <small>
+                        {multiPk.assigned.length} de {multiPk.slotsCount} puestos ocupados · arrastra o pulsa +
+                      </small>
+                    </div>
+                  </div>
 
-              <div className="segmented-score">
-                {sortedActive.slice(0, 6).map((p, i) => {
-                  const top6Total = sortedActive.slice(0, 6).reduce((acc, item) => acc + item.score, 0)
-                  const widthPct =
-                    top6Total > 0
-                      ? Math.max(8, (p.score / top6Total) * 100)
-                      : 100 / Math.max(1, Math.min(6, sortedActive.length))
-                  return (
-                    <span
-                      key={p.id}
-                      className={`segment-${i % 6}`}
-                      style={{ width: `${widthPct}%` }}
-                      title={`${p.name}: ${p.score.toLocaleString('es-CO')} pts`}
-                    >
-                      {p.name.slice(0, 4)} · {Math.round(widthPct)}%
-                    </span>
-                  )
-                })}
-              </div>
+                  <div className="multipk-config-controls">
+                    <div className="multipk-presets" aria-label="Cantidad rápida">
+                      {[2, 3, 4, 6, 8].map((preset) => (
+                        <button
+                          type="button"
+                          key={preset}
+                          className={multiPk.slotsCount === preset ? 'active' : ''}
+                          onClick={() => onSetMultiPkCount(preset)}
+                          title={`Competir con ${preset} participantes`}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
 
+                    <div className="multipk-count-stepper">
+                      <button
+                        type="button"
+                        onClick={() => onSetMultiPkCount(multiPk.slotsCount - 1)}
+                        disabled={multiPk.slotsCount <= 2}
+                        title="Reducir cantidad de participantes"
+                      >
+                        −
+                      </button>
+                      <input
+                        type="number"
+                        min={2}
+                        max={12}
+                        value={multiPk.slotsCount}
+                        aria-label="Cantidad de participantes en Multi PK"
+                        onChange={(e) => {
+                          const val = Number(e.target.value)
+                          if (Number.isFinite(val) && val >= 2 && val <= 12) {
+                            onSetMultiPkCount(val)
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => onSetMultiPkCount(multiPk.slotsCount + 1)}
+                        disabled={multiPk.slotsCount >= 12}
+                        title="Aumentar cantidad de participantes"
+                      >
+                        +
+                      </button>
+                    </div>
+
+                    <Button onClick={onFillMultiPkSlots} disabled={active.length === 0}>
+                      Llenar
+                    </Button>
+                    <Button onClick={onClearMultiPkSlots} disabled={multiPk.assigned.length === 0}>
+                      Limpiar
+                    </Button>
+                  </div>
+                </div>
+
+                {active.length === 0 ? (
+                  <p className="vs-empty-note" style={{ marginTop: 10 }}>
+                    No hay participantes activos en esta sala. Habilita cuentas en Editar participantes.
+                  </p>
+                ) : (
+                  <div className="multipk-roster-pool">
+                    {active.map((p) => {
+                      const slotIdx = multiPk.slots.findIndex((s) => s?.id === p.id)
+                      const isAssigned = slotIdx !== -1
+                      return (
+                        <div
+                          key={p.id}
+                          draggable
+                          onDragStart={(e) => {
+                            multiPkDragRef.current = { participantId: p.id, fromSlot: isAssigned ? slotIdx : null }
+                            e.dataTransfer.effectAllowed = 'move'
+                            e.dataTransfer.setData('text/plain', String(p.id))
+                          }}
+                          onDragEnd={() => {
+                            multiPkDragRef.current = null
+                            setMultiPkDragOverSlot(null)
+                          }}
+                          className={`multipk-roster-chip ${isAssigned ? 'is-assigned' : ''}`}
+                          title={
+                            isAssigned
+                              ? `${p.name} está en Puesto ${slotIdx + 1} · arrastra a otro puesto para intercambiar`
+                              : `Arrastra a ${p.name} hacia un puesto o pulsa +`
+                          }
+                        >
+                          <Avatar person={p} size={28} />
+                          <div className="multipk-roster-chip-meta">
+                            <strong>{p.name}</strong>
+                            <small>{p.score.toLocaleString('es-CO')} pts</small>
+                          </div>
+                          {isAssigned ? (
+                            <button
+                              type="button"
+                              className="multipk-chip-btn is-active"
+                              onClick={() => onSetMultiPkSlot(slotIdx, 0)}
+                              title={`Quitar a ${p.name} del puesto ${slotIdx + 1}`}
+                            >
+                              P{slotIdx + 1} ×
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="multipk-chip-btn"
+                              onClick={() => assignToFirstFreeSlot(p.id)}
+                              title={`Colocar a ${p.name} en el siguiente puesto libre`}
+                            >
+                              +
+                            </button>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </section>
+
+              {/* 3. Cuadrícula ordenada de puestos en juego */}
+              <section className="multipk-section-card">
+                <div className="multipk-section-head">
+                  <div className="multipk-section-title">
+                    <span className="multipk-step-badge">2</span>
+                    <div>
+                      <strong>Puestos en competencia</strong>
+                      <small>Clic en una tarjeta para ajustar puntos · arrastra entre puestos para intercambiar</small>
+                    </div>
+                  </div>
+                  <span className="multipk-total-pill">
+                    Total ronda: <strong>{assignedTotal.toLocaleString('es-CO')} pts</strong>
+                  </span>
+                </div>
+
+                <div
+                  className={`multipk-slots-grid ${
+                    multiPk.slotsCount <= 2
+                      ? 'cols-2'
+                      : multiPk.slotsCount === 3
+                        ? 'cols-3'
+                        : multiPk.slotsCount === 4
+                          ? 'cols-2'
+                          : 'cols-auto'
+                  }`}
+                >
+                  {multiPk.slots.map((person, slotIdx) => {
+                    const isOver = multiPkDragOverSlot === slotIdx
+                    const rankPos = person
+                      ? assignedSorted.findIndex((p) => p.id === person.id) + 1
+                      : 0
+                    const isLeader = Boolean(person && person.score > 0 && rankPos === 1)
+                    const accentColors = ['#fe2c55', '#06b6d4', '#f59e0b', '#7c3aed', '#10b981', '#2563eb']
+                    const accent = accentColors[slotIdx % accentColors.length]
+                    return (
+                      <div
+                        key={slotIdx}
+                        style={{ '--slot-accent': accent } as React.CSSProperties}
+                        className={`multipk-slot-card ${isOver ? 'is-drag-over' : ''} ${person ? 'is-filled' : 'is-empty'} ${isLeader ? 'is-leader' : ''}`}
+                        onDragOver={(e) => {
+                          e.preventDefault()
+                          e.dataTransfer.dropEffect = 'move'
+                          setMultiPkDragOverSlot(slotIdx)
+                        }}
+                        onDragLeave={() => {
+                          setMultiPkDragOverSlot((curr) => (curr === slotIdx ? null : curr))
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault()
+                          setMultiPkDragOverSlot(null)
+                          const payload = multiPkDragRef.current
+                          const fallbackId = Number(e.dataTransfer.getData('text/plain'))
+                          const draggedId = payload?.participantId || fallbackId
+                          multiPkDragRef.current = null
+                          if (draggedId > 0) {
+                            onSetMultiPkSlot(slotIdx, draggedId)
+                          }
+                        }}
+                      >
+                        <div className="multipk-slot-head">
+                          <span className="multipk-slot-tag">
+                            <i style={{ background: accent }} />
+                            {isOver ? `Soltar · P${slotIdx + 1}` : `Puesto ${slotIdx + 1}`}
+                            {isLeader && <em className="multipk-leader-pill">LÍDER</em>}
+                          </span>
+                          {person && (
+                            <button
+                              type="button"
+                              className="multipk-slot-remove"
+                              onClick={() => onSetMultiPkSlot(slotIdx, 0)}
+                              title={`Quitar a ${person.name} del puesto ${slotIdx + 1}`}
+                            >
+                              ×
+                            </button>
+                          )}
+                        </div>
+
+                        {person ? (
+                          <>
+                            <button
+                              type="button"
+                              draggable
+                              onDragStart={(e) => {
+                                multiPkDragRef.current = { participantId: person.id, fromSlot: slotIdx }
+                                e.dataTransfer.effectAllowed = 'move'
+                                e.dataTransfer.setData('text/plain', String(person.id))
+                              }}
+                              onDragEnd={() => {
+                                multiPkDragRef.current = null
+                                setMultiPkDragOverSlot(null)
+                              }}
+                              className="multipk-slot-body"
+                              disabled={!isActive}
+                              onClick={() => onAdjust(person)}
+                              title={
+                                isActive
+                                  ? 'Clic para ajustar puntos · arrastra para cambiar puesto'
+                                  : 'Activa Multi PK para ajustar puntos'
+                              }
+                            >
+                              <Avatar person={person} size={42} />
+                              <div className="multipk-slot-info">
+                                <strong>{person.name}</strong>
+                                <small>{person.user}</small>
+                              </div>
+                              <div className="multipk-slot-score">
+                                <b>{person.score.toLocaleString('es-CO')}</b>
+                                <small>pts</small>
+                              </div>
+                            </button>
+
+                            <div className="multipk-wins-stepper">
+                              <span title="Partidas ganadas">
+                                <Icon name="trophy" size={12} /> {person.wins}{' '}
+                                {person.wins === 1 ? 'partida' : 'partidas'}
+                              </span>
+                              <div>
+                                <button
+                                  type="button"
+                                  onClick={() => onAdjustWins(person.id, -1)}
+                                  title="Restar 1 partida ganada"
+                                >
+                                  −
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onAdjustWins(person.id, 1)}
+                                  title="Sumar 1 partida ganada"
+                                >
+                                  +
+                                </button>
+                              </div>
+                            </div>
+                          </>
+                        ) : (
+                          <div className="multipk-slot-empty">
+                            <Icon name="users" size={20} />
+                            <strong>Arrastra aquí</strong>
+                            <small>Puesto disponible</small>
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+
+                {assignedSorted.length > 0 && (
+                  <div className="segmented-score multipk-bar-inline">
+                    {assignedSorted.slice(0, 6).map((p, i) => {
+                      const widthPct =
+                        assignedTotal > 0
+                          ? Math.max(8, (p.score / assignedTotal) * 100)
+                          : 100 / Math.max(1, Math.min(6, assignedSorted.length))
+                      return (
+                        <span
+                          key={p.id}
+                          className={`segment-${i % 6}`}
+                          style={{ width: `${widthPct}%` }}
+                          title={`${p.name}: ${p.score.toLocaleString('es-CO')} pts`}
+                        >
+                          {p.name.slice(0, 6)} · {p.score.toLocaleString('es-CO')} pts
+                        </span>
+                      )
+                    })}
+                  </div>
+                )}
+              </section>
+
+              {/* 4. Controles de ronda y efectos OBS */}
               <GameControls
                 event="Multi PK"
                 isActive={isActive}
                 status={timer.status}
                 mech={mech}
                 onTimerControl={onTimerControl}
+                onResetEventScores={onResetEventScores}
                 onToggleFog={onToggleFog}
                 onToggleFreeze={onToggleFreeze}
                 onActivateMultiplier={onActivateMultiplier}
               />
-            </>
-          )}
+
+              {/* 5. Panel de apoyos y sin asignar */}
+              <LiveGiftsMiniPanel
+                state={state}
+                modeLabel="Multi PK"
+                isActive={isActive}
+                priorityParticipantIds={multiPk.assigned.map((p) => p.id)}
+                remoteGifts={remoteGifts}
+                onAssignGift={onAssignGift}
+                onAutoAssignRoomGifts={onAutoAssignRoomGifts}
+                onLinkAllFromDonor={onLinkAllFromDonor}
+                onRemoveDonorRule={onRemoveDonorRule}
+              />
+            </div>
+            )
+          })()}
 
           {mode === 'Equipos' && (
             <>
@@ -870,6 +1243,7 @@ export function CompetitionView({
                 status={timer.status}
                 mech={mech}
                 onTimerControl={onTimerControl}
+                onResetEventScores={onResetEventScores}
                 onToggleFog={onToggleFog}
                 onToggleFreeze={onToggleFreeze}
                 onActivateMultiplier={onActivateMultiplier}
@@ -1092,6 +1466,7 @@ export function CompetitionView({
                 status={timer.status}
                 mech={mech}
                 onTimerControl={onTimerControl}
+                onResetEventScores={onResetEventScores}
                 onToggleFog={onToggleFog}
                 onToggleFreeze={onToggleFreeze}
                 onActivateMultiplier={onActivateMultiplier}
@@ -1216,6 +1591,25 @@ export function CompetitionView({
                 </div>
               </div>
 
+              {timer.status === 'finished' && (
+                <div className="round-finished-banner" role="status">
+                  <div>
+                    <strong>Tiempo finalizado · Papa Quemada</strong>
+                    <span>
+                      Todo lo recaudado ya quedó guardado en la tabla de clasificación de Activaciones.
+                    </span>
+                  </div>
+                  <Button
+                    tone="primary"
+                    icon="rotate"
+                    disabled={!isActive}
+                    onClick={() => onResetEventScores('Papa Quemada')}
+                  >
+                    Reiniciar Papa Quemada a 0
+                  </Button>
+                </div>
+              )}
+
               <div className="control-buttons compact-controls">
                 <Button
                   disabled={!isActive}
@@ -1274,7 +1668,7 @@ export function CompetitionView({
               </div>
               <div>
                 <span>Regalos</span>
-                <strong>{state.giftEvents.length}</strong>
+                <strong>{roomEvents.length}</strong>
               </div>
               <div>
                 <span>Total</span>
@@ -1283,24 +1677,60 @@ export function CompetitionView({
             </div>
           </section>
 
-          <details className="panel ranking-card" open>
-            <summary>
-              Clasificación en vivo <span>Colapsar</span>
-            </summary>
-            {sortedActive.slice(0, 8).map((p, i) => (
-              <button
-                type="button"
-                className="ranking-row"
-                key={p.id}
-                onClick={() => onAdjust(p)}
-              >
-                <span className={`place place-${i + 1}`}>{i + 1}</span>
-                <Avatar person={p} size={34} />
-                <strong>{p.name}</strong>
-                <span>{p.score.toLocaleString('es-CO')} pts</span>
-              </button>
-            ))}
-          </details>
+          <section className="panel ranking-card" aria-label="Tabla de clasificación general en vivo">
+            <div className="ranking-card-head">
+              <div>
+                <span>Clasificación en vivo</span>
+                <small>Tabla acumulada · {state.room}</small>
+              </div>
+              <span className="ranking-card-badge">
+                {active.length} {active.length === 1 ? 'activa' : 'activas'}
+              </span>
+            </div>
+            <div className="ranking-card-list">
+              {(() => {
+                const generalRanking = [...state.participants]
+                  .filter((p) => p.active)
+                  .sort((a, b) => b.score - a.score || a.id - b.id)
+
+                if (generalRanking.length === 0) {
+                  return (
+                    <div className="empty-state" style={{ padding: 20 }}>
+                      <Icon name="users" size={18} />
+                      <strong>Sin participantes activos</strong>
+                      <span>Agrega participantes para ver la clasificación.</span>
+                    </div>
+                  )
+                }
+
+                return generalRanking.map((p, i) => {
+                  const modeScore = getParticipantEventScore(state, mode, p)
+                  return (
+                    <button
+                      type="button"
+                      className="ranking-row"
+                      key={p.id}
+                      onClick={() => onAdjust(p)}
+                      title={`Ajustar puntos de ${p.name}`}
+                    >
+                      <span className={`place place-${i + 1}`}>{i + 1}</span>
+                      <Avatar person={p} size={34} />
+                      <div className="ranking-row-copy">
+                        <strong>{p.name}</strong>
+                        <small>{p.user}</small>
+                      </div>
+                      <div className="ranking-row-scores">
+                        <strong>{p.score.toLocaleString('es-CO')} pts</strong>
+                        <small>
+                          {mode}: {modeScore.toLocaleString('es-CO')}
+                        </small>
+                      </div>
+                    </button>
+                  )
+                })
+              })()}
+            </div>
+          </section>
         </aside>
       </div>
 
@@ -1382,7 +1812,10 @@ export function CompetitionView({
             </div>
 
             <div className="activation-vertical-preview-stage modal-stage">
-              <LivePreviewStage room={state.room}>
+              <LivePreviewStage
+                room={state.room}
+                defaultAspect={mode === 'VS' || mode === 'Multi PK' ? '16:9' : '9:16'}
+              >
                 <ObsWidgetRenderer
                   event={mode}
                   state={state}

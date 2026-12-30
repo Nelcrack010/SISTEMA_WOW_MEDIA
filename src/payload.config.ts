@@ -64,10 +64,19 @@ const safeSqlite: typeof baseSqlite = {
           const existingMigs = await adapter.client.execute(
             'SELECT id, name, batch FROM payload_migrations',
           )
+          const hasAppliedInitial =
+            migrations.length > 0 &&
+            existingMigs.rows.some(
+              (r) => Number(r.batch) >= 1 && r.name === migrations[0].name,
+            )
+          const hasDevPush = existingMigs.rows.some((r) => Number(r.batch) === -1)
           const hasOnlyDevPush =
             existingMigs.rows.length > 0 &&
             existingMigs.rows.every((r) => Number(r.batch) === -1)
-          if (hasOnlyDevPush && migrations.length > 0) {
+
+          if (hasDevPush && hasAppliedInitial) {
+            await adapter.client.execute('DELETE FROM payload_migrations WHERE batch = -1')
+          } else if (hasOnlyDevPush && migrations.length > 0) {
             await adapter.client.execute({
               sql: 'UPDATE payload_migrations SET name = ?, batch = 1 WHERE batch = -1',
               args: [migrations[0].name],

@@ -17,6 +17,8 @@ import {
   getTeamNames,
   pickUnusedActivationGift,
   resetEventScoreBoard,
+  resolveAutoAssignParticipant,
+  resolveMultiPkParticipants,
 } from '@/lib/wowmedia-defaults'
 import type {
   DashboardUser,
@@ -49,7 +51,7 @@ import { ReportsView } from './dashboard/ReportsView'
 import { UserView } from './dashboard/UserView'
 import { WidgetsView } from './dashboard/WidgetsView'
 import { TikTokConnector } from './dashboard/TikTokConnector'
-import { Button, Icon, normalizeGiftKey, type IconName } from './dashboard/ui'
+import { Avatar, Button, Icon, normalizeGiftKey, type IconName } from './dashboard/ui'
 
 const TABS: { name: Tab; icon: IconName }[] = [
   { name: 'En vivo', icon: 'live' },
@@ -187,7 +189,11 @@ export default function WowmediaDashboard({
   async function loadTikTokGiftIcons(notify = false) {
     setLoadingRemoteGifts(true)
     try {
-      const res = await fetch('/api/wowmedia/tiktok-gifts?limit=160', { cache: 'no-store' })
+      const roomParam = encodeURIComponent(stateRef.current.room.replace(/^@+/, ''))
+      const res = await fetch(
+        `/api/wowmedia/tiktok-gifts?limit=2000&username=${roomParam}${notify ? '&refresh=1' : ''}`,
+        { cache: 'no-store' },
+      )
       if (!res.ok) return
       const data = (await res.json()) as {
         gifts?: TikTokRemoteGift[]
@@ -230,11 +236,13 @@ export default function WowmediaDashboard({
           }
         })
 
-        const iconForGift = (giftName: string) => {
+        const iconForGift = (giftName: string, tiktokGiftId?: number) => {
           const key = normalizeGiftKey(giftName)
           return (
+            (tiktokGiftId ? remoteById.get(tiktokGiftId)?.iconUrl : undefined) ??
             matched[key]?.iconUrl ??
-            nextCatalog.find((g) => normalizeGiftKey(g.name) === key)?.iconUrl
+            nextCatalog.find((g) => normalizeGiftKey(g.name) === key)?.iconUrl ??
+            (data.gifts ?? []).find((g) => normalizeGiftKey(g.name) === key)?.iconUrl
           )
         }
 
@@ -255,6 +263,14 @@ export default function WowmediaDashboard({
           }),
         }))
 
+        const nextGiftEvents = prev.giftEvents.map((ev) => {
+          if (ev.giftIconUrl) return ev
+          const resolvedIcon = iconForGift(ev.gift, ev.tiktokGiftId)
+          if (!resolvedIcon) return ev
+          changed = true
+          return { ...ev, giftIconUrl: resolvedIcon }
+        })
+
         if (!changed) return prev
 
         return {
@@ -262,6 +278,7 @@ export default function WowmediaDashboard({
           giftCatalog: nextCatalog,
           participants: nextParticipants,
           rooms: nextRooms,
+          giftEvents: nextGiftEvents,
         }
       })
 
@@ -282,21 +299,77 @@ export default function WowmediaDashboard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  function handleAssignParticipantGift(participantId: number, giftName: string, iconUrl?: string) {
-    setState((prev) => ({
-      ...prev,
-      participants: prev.participants.map((p) => {
-        if (p.id !== participantId) return p
-        const catalogIcon = prev.giftCatalog.find(
-          (g) => normalizeGiftKey(g.name) === normalizeGiftKey(giftName),
-        )?.iconUrl
-        return {
-          ...p,
-          gift: giftName,
-          giftIconUrl: iconUrl ?? catalogIcon,
-        }
-      }),
-    }))
+  function handleAssignParticipantGift(
+    participantId: number,
+    giftName: string,
+    iconUrl?: string,
+    meta?: { tiktokGiftId?: number; diamonds?: number },
+  ) {
+    const snapPerson = stateRef.current.participants.find((p) => p.id === participantId)
+    forceImmediateSaveRef.current = true
+    setState((prev) => {
+      const key = normalizeGiftKey(giftName)
+      const existingCatalog =
+        (meta?.tiktokGiftId
+          ? prev.giftCatalog.find((g) => g.tiktokGiftId === meta.tiktokGiftId)
+          : undefined) ?? prev.giftCatalog.find((g) => normalizeGiftKey(g.name) === key)
+
+      let nextCatalog = prev.giftCatalog
+      let resolvedIcon = iconUrl ?? existingCatalog?.iconUrl
+
+      // Si el regalo vino de la lista global de TikTok y aún no estaba en el catálogo local, añadirlo
+      if (!existingCatalog && (iconUrl || meta?.tiktokGiftId)) {
+        const nextId = Math.max(0, ...prev.giftCatalog.map((g) => g.id)) + 1
+        const coins = Math.max(1, meta?.diamonds ?? 1)
+        nextCatalog = [
+          ...prev.giftCatalog,
+          {
+            id: nextId,
+            name: giftName,
+            points: coins,
+            diamonds: coins,
+            category: classifyGiftCategory(coins),
+            iconUrl,
+            tiktokGiftId: meta?.tiktokGiftId,
+          },
+        ]
+      } else if (existingCatalog && (iconUrl || meta?.tiktokGiftId)) {
+        nextCatalog = prev.giftCatalog.map((g) =>
+          g.id === existingCatalog.id
+            ? {
+                ...g,
+                iconUrl: iconUrl ?? g.iconUrl,
+                tiktokGiftId: meta?.tiktokGiftId ?? g.tiktokGiftId,
+                diamonds:
+                  meta?.diamonds && meta.diamonds > 0 ? meta.diamonds : g.diamonds,
+              }
+            : g,
+        )
+        resolvedIcon = iconUrl ?? existingCatalog.iconUrl
+      }
+
+      return {
+        ...prev,
+        giftCatalog: nextCatalog,
+        participants: prev.participants.map((p) =>
+          p.id === participantId
+            ? {
+                ...p,
+                gift: giftName,
+                giftIconUrl: resolvedIcon,
+              }
+            : p,
+        ),
+      }
+    })
+
+    if (snapPerson) {
+      const coinsLabel =
+        typeof meta?.diamonds === 'number' && meta.diamonds > 0
+          ? ` (${meta.diamonds.toLocaleString('es-CO')} ${meta.diamonds === 1 ? 'moneda' : 'monedas'})`
+          : ''
+      showToast(`${giftName}${coinsLabel} asignado a ${snapPerson.name}.`)
+    }
   }
 
   // Inicializar BroadcastChannel para reflejo inmediato en ventanas OBS locales
@@ -538,6 +611,118 @@ export default function WowmediaDashboard({
     return () => window.clearInterval(interval)
   }, [])
 
+  function finalizeCompetitionRound(
+    prev: WowmediaLiveState,
+    event: EventName,
+    remainingSecondsOverride?: number,
+  ): WowmediaLiveState {
+    const curr = prev.timers[event]
+    if (curr.status === 'finished') return prev
+
+    const cfgDur = prev.configs[event].durationSeconds
+    const effectiveRemaining =
+      typeof remainingSecondsOverride === 'number'
+        ? remainingSecondsOverride
+        : curr.remainingSeconds
+
+    const activeAll = prev.participants.filter((p) => p.active)
+    const contenders =
+      event === 'VS'
+        ? activeAll.filter(
+            (p) =>
+              p.id === prev.vs.leftParticipantId ||
+              p.id === prev.vs.rightParticipantId,
+          )
+        : event === 'Multi PK'
+          ? resolveMultiPkParticipants(prev).assigned
+          : activeAll
+
+    const scoredContenders = (contenders.length > 0 ? contenders : activeAll)
+      .map((p) => ({ person: p, score: getParticipantEventScore(prev, event, p) }))
+      .sort((a, b) => b.score - a.score || a.person.id - b.person.id)
+
+    const topScore = scoredContenders[0]?.score ?? 0
+    const isTie =
+      scoredContenders.length > 1 && scoredContenders[1].score === topScore
+    const winnerPerson =
+      (event === 'VS' || event === 'Multi PK') && topScore > 0 && !isTie
+        ? scoredContenders[0].person
+        : null
+
+    // Sumar +1 partida ganada automáticamente al ganador único de VS / Multi PK
+    const nextParticipants = winnerPerson
+      ? prev.participants.map((p) =>
+          p.id === winnerPerson.id ? { ...p, wins: p.wins + 1 } : p,
+        )
+      : prev.participants
+
+    const totalDiamonds = scoredContenders.reduce((sum, item) => sum + item.score, 0)
+    const topWinner = winnerPerson
+      ? winnerPerson.name
+      : isTie && topScore > 0
+        ? 'Empate'
+        : scoredContenders[0]?.person.name ?? 'Sin ganadora'
+
+    const breakdown = scoredContenders.map(({ person, score }) => ({
+      id: person.id,
+      name: person.name,
+      user: person.user,
+      score,
+      wins: winnerPerson && winnerPerson.id === person.id ? person.wins + 1 : person.wins,
+    }))
+
+    const nowLabel = new Date().toLocaleTimeString('es-CO', {
+      hour: '2-digit',
+      minute: '2-digit',
+    })
+    const roomKey = prev.room.trim().toLowerCase()
+    const newSession = {
+      id: `ses-${Date.now()}`,
+      dateLabel: `Hoy ${nowLabel} · Fin ${event}`,
+      room: prev.room,
+      mode: event,
+      durationLabel: formatClock(Math.max(1, cfgDur - effectiveRemaining), true),
+      diamonds: totalDiamonds,
+      winner: topWinner,
+      status: 'Completada' as const,
+      unassignedCount: prev.giftEvents.filter(
+        (g) =>
+          g.participantId === 0 &&
+          (!g.room || g.room.trim().toLowerCase() === roomKey),
+      ).length,
+      eventsCount: prev.totalEventsCount,
+      reason: `Finalización de ${event} (Ronda ${curr.round})`,
+      participantBreakdown: breakdown,
+    }
+
+    const nextHistory = appendCollectionHistory(prev.collectionHistory, {
+      room: prev.room,
+      mode: event,
+      round: curr.round,
+      kind: 'round_finish',
+      participantId: winnerPerson?.id ?? scoredContenders[0]?.person.id ?? 0,
+      participantName: topWinner,
+      participantUser: winnerPerson?.user ?? scoredContenders[0]?.person.user ?? '—',
+      donorOrActor: user.name || 'Operador',
+      detail: winnerPerson
+        ? `Finalizó ${event} · Ganó ${winnerPerson.name} (+1 partida ganada) · ${totalDiamonds.toLocaleString('es-CO')} pts`
+        : `Finalizó ${event} · ${topWinner} · Total: ${totalDiamonds.toLocaleString('es-CO')} pts`,
+      pointsDelta: 0,
+      resultingScore: totalDiamonds,
+    })
+
+    return {
+      ...prev,
+      participants: nextParticipants,
+      collectionHistory: nextHistory,
+      timers: {
+        ...prev.timers,
+        [event]: { ...curr, remainingSeconds: effectiveRemaining, status: 'finished' },
+      },
+      sessions: [newSession, ...prev.sessions.slice(0, 39)],
+    }
+  }
+
   // Reloj de sesión (aislado del estado persistido) y temporizadores en vivo (1 segundo)
   useEffect(() => {
     const interval = window.setInterval(() => {
@@ -562,16 +747,6 @@ export default function WowmediaDashboard({
           return prev
         }
 
-        let nextTimer = activeTimer
-        if (shouldTickTimer) {
-          const nextRem = Math.max(0, activeTimer.remainingSeconds - 1)
-          nextTimer = {
-            ...activeTimer,
-            remainingSeconds: nextRem,
-            status: nextRem === 0 ? 'finished' : 'running',
-          }
-        }
-
         let nextMech = activeMech
         if (shouldTickMult) {
           const nextLeft = Math.max(0, activeMech.multiplierSecondsLeft - 1)
@@ -582,15 +757,33 @@ export default function WowmediaDashboard({
           }
         }
 
+        if (shouldTickTimer) {
+          const nextRem = Math.max(0, activeTimer.remainingSeconds - 1)
+          if (nextRem === 0) {
+            const withMech = shouldTickMult
+              ? { ...prev, mechanics: { ...prev.mechanics, [activeEv]: nextMech } }
+              : prev
+            return finalizeCompetitionRound(withMech, activeEv, 0)
+          }
+          return {
+            ...prev,
+            timers: {
+              ...prev.timers,
+              [activeEv]: { ...activeTimer, remainingSeconds: nextRem, status: 'running' },
+            },
+            mechanics: shouldTickMult ? { ...prev.mechanics, [activeEv]: nextMech } : prev.mechanics,
+          }
+        }
+
         return {
           ...prev,
-          timers: shouldTickTimer ? { ...prev.timers, [activeEv]: nextTimer } : prev.timers,
           mechanics: shouldTickMult ? { ...prev.mechanics, [activeEv]: nextMech } : prev.mechanics,
         }
       })
     }, 1000)
 
     return () => window.clearInterval(interval)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   function checkAndAdvanceGoalLevel(
@@ -1121,24 +1314,47 @@ export default function WowmediaDashboard({
     )
   }
 
+  function handleSetAutoAssignTarget(targetId: number | null) {
+    forceImmediateSaveRef.current = true
+    setState((prev) => ({
+      ...prev,
+      autoAssignTargetId: targetId && targetId > 0 ? targetId : null,
+    }))
+    if (targetId && targetId > 0) {
+      const target = stateRef.current.participants.find((p) => p.id === targetId)
+      showToast(
+        target
+          ? `Regalos nuevos se asignarán automáticamente solo a ${target.name}.`
+          : 'Auto-asignación fija activada.',
+      )
+    } else {
+      showToast('Auto-asignación inteligente activa (destinatario, icono o @usuario).')
+    }
+  }
+
   function handleAutoAssignRoomGifts() {
     const snap = stateRef.current
-    const snapActivePlayers = snap.participants.filter((p) => p.active)
     const previewMatchedCount = snap.giftEvents.filter((e) => {
       if (e.participantId !== 0) return false
       if (e.room && e.room.toLowerCase() !== snap.room.toLowerCase()) return false
-      const donorKey = e.donor.trim().toLowerCase()
-      return snapActivePlayers.some((p) => p.user.trim().toLowerCase() === donorKey)
+      return Boolean(
+        resolveAutoAssignParticipant(snap, {
+          donorHandle: e.donor,
+          giftName: e.gift,
+          tiktokGiftId: e.tiktokGiftId,
+          receiverUser: e.receiverUser,
+          receiverName: e.receiverName,
+        }),
+      )
     }).length
 
     if (previewMatchedCount === 0) {
-      showToast('Ningún regalo pendiente coincide con el @usuario de un participante activo.')
+      showToast('Ningún regalo pendiente coincide con destinatario, icono único, @usuario ni modo foco.')
       return
     }
 
     forceImmediateSaveRef.current = true
     setState((prev) => {
-      const activePlayers = prev.participants.filter((p) => p.active)
       const bonusById = new Map<number, number>()
       const matchedItems: Array<{ donor: string; gift: string; points: number; matchId: number; matchName: string; matchUser: string }> = []
       let matchedCount = 0
@@ -1146,14 +1362,19 @@ export default function WowmediaDashboard({
       const nextEvents = prev.giftEvents.map((e) => {
         if (e.participantId !== 0) return e
         if (e.room && e.room.toLowerCase() !== prev.room.toLowerCase()) return e
-        const donorKey = e.donor.trim().toLowerCase()
-        const match = activePlayers.find((p) => p.user.trim().toLowerCase() === donorKey)
+        const match = resolveAutoAssignParticipant(prev, {
+          donorHandle: e.donor,
+          giftName: e.gift,
+          tiktokGiftId: e.tiktokGiftId,
+          receiverUser: e.receiverUser,
+          receiverName: e.receiverName,
+        })
         if (!match) return e
 
         matchedCount += 1
         bonusById.set(match.id, (bonusById.get(match.id) ?? 0) + e.points)
         matchedItems.push({
-          donor: e.donor,
+          donor: e.donorName?.trim() || e.donor,
           gift: e.gift,
           points: e.points,
           matchId: match.id,
@@ -1216,7 +1437,7 @@ export default function WowmediaDashboard({
     })
 
     showToast(
-      `${previewMatchedCount} ${previewMatchedCount === 1 ? 'regalo auto-asignado' : 'regalos auto-asignados'} por @usuario.`,
+      `${previewMatchedCount} ${previewMatchedCount === 1 ? 'regalo auto-asignado' : 'regalos auto-asignados'} automáticamente.`,
     )
   }
 
@@ -1230,24 +1451,28 @@ export default function WowmediaDashboard({
       const editMode = prev.selectedEvent
       const isActivaciones = editMode === 'Activaciones'
 
-      // En Activaciones modifica p.score; en VS/Metas/Multi PK/Equipos/Papa Quemada modifica su marcador propio
+      // Activaciones acumula SIEMPRE todo lo recaudado en el programa (p.score).
+      // En dinámicas competitivas también se suma/resta en su marcador propio reiniciable (eventScores).
       const currentModeScore = target
         ? getParticipantEventScore(prev, editMode, target)
         : 0
-      const nextScore = Math.max(0, currentModeScore + delta)
-      const nextParticipants = isActivaciones
-        ? prev.participants.map((p) =>
-            p.id === targetId ? { ...p, score: nextScore } : p,
-          )
-        : prev.participants
+      const nextModeScore = Math.max(0, currentModeScore + delta)
+      const appliedModeDelta = isActivaciones
+        ? delta
+        : nextModeScore - currentModeScore
+
+      const nextGeneralScore = Math.max(0, (target?.score ?? 0) + appliedModeDelta)
+      const nextParticipants = prev.participants.map((p) =>
+        p.id === targetId ? { ...p, score: nextGeneralScore } : p,
+      )
       const nextEventScores = isActivaciones
         ? prev.eventScores
-        : addToEventScores(prev.eventScores, editMode, targetId, delta)
+        : addToEventScores(prev.eventScores, editMode, targetId, appliedModeDelta)
 
       const isPotatoCurrent =
         editMode === 'Papa Quemada' && prev.potato.currentTurnParticipantId === targetId
       const nextTurnScore = isPotatoCurrent
-        ? Math.max(0, prev.potato.turnScore + delta)
+        ? Math.max(0, prev.potato.turnScore + appliedModeDelta)
         : prev.potato.turnScore
 
       const updated = checkAndAdvanceGoalLevel(prev, nextParticipants, nextEventScores)
@@ -1261,8 +1486,8 @@ export default function WowmediaDashboard({
         participantUser: target?.user ?? adjusting.user,
         donorOrActor: user.name || 'Operador',
         detail: `${reason || 'Ajuste manual en vivo'} (${editMode})`,
-        pointsDelta: delta,
-        resultingScore: isActivaciones ? nextScore : target?.score,
+        pointsDelta: appliedModeDelta,
+        resultingScore: nextGeneralScore,
       })
 
       return {
@@ -1285,8 +1510,20 @@ export default function WowmediaDashboard({
       if (!target) return prev
       const willActivate = !target.active
       if (!willActivate) {
+        const nextDonorRules = Object.fromEntries(
+          Object.entries(prev.donorAutoAssignRules ?? {}).filter(([, pId]) => pId !== id),
+        )
+        const nextMultiPk = prev.multiPk
+          ? {
+              ...prev.multiPk,
+              participantIds: prev.multiPk.participantIds.map((pid) => (pid === id ? 0 : pid)),
+            }
+          : prev.multiPk
         return {
           ...prev,
+          autoAssignTargetId: prev.autoAssignTargetId === id ? null : prev.autoAssignTargetId,
+          donorAutoAssignRules: nextDonorRules,
+          multiPk: nextMultiPk,
           participants: prev.participants.map((p) =>
             p.id === id ? { ...p, active: false } : p,
           ),
@@ -1609,6 +1846,15 @@ export default function WowmediaDashboard({
         room: targetRoom.handle,
         rooms: nextRooms,
         participants: nextParticipants,
+        autoAssignTargetId: null,
+        donorAutoAssignRules: {},
+        multiPk: {
+          slotsCount: prev.multiPk?.slotsCount ?? Math.max(2, Math.min(8, activeIds.length || 4)),
+          participantIds: activeIds.slice(
+            0,
+            prev.multiPk?.slotsCount ?? Math.max(2, Math.min(8, activeIds.length || 4)),
+          ),
+        },
         eventScores: {},
         mechanics: clearedMechanics,
         vs: {
@@ -1705,6 +1951,12 @@ export default function WowmediaDashboard({
         room: newRoom.handle,
         rooms: [...syncedRooms, newRoom],
         participants: initialMembers,
+        autoAssignTargetId: null,
+        donorAutoAssignRules: {},
+        multiPk: {
+          slotsCount: prev.multiPk?.slotsCount ?? 4,
+          participantIds: initialMembers.map((m) => m.id),
+        },
         eventScores: {},
         vs: { ...prev.vs, leftParticipantId: 0, rightParticipantId: 0 },
         goals: { ...prev.goals, representativeId: 1 },
@@ -1861,11 +2113,152 @@ export default function WowmediaDashboard({
   function handleRemoveParticipant(id: number) {
     setState((prev) => ({
       ...prev,
+      autoAssignTargetId: prev.autoAssignTargetId === id ? null : prev.autoAssignTargetId,
+      donorAutoAssignRules: Object.fromEntries(
+        Object.entries(prev.donorAutoAssignRules ?? {}).filter(([, pId]) => pId !== id),
+      ),
+      multiPk: prev.multiPk
+        ? {
+            ...prev.multiPk,
+            participantIds: prev.multiPk.participantIds.map((pid) => (pid === id ? 0 : pid)),
+          }
+        : prev.multiPk,
       participants: prev.participants.filter((p) => p.id !== id),
       giftEvents: prev.giftEvents.map((g) =>
         g.participantId === id ? { ...g, participantId: 0 } : g,
       ),
     }))
+  }
+
+  function handleLinkAllFromDonor(donorHandle: string, participantId: number) {
+    if (!participantId || participantId <= 0) return
+    const rawKey = donorHandle.trim().toLowerCase()
+    const normalizedKey = rawKey.startsWith('@') ? rawKey : `@${rawKey}`
+
+    const snap = stateRef.current
+    const targetPerson = snap.participants.find((p) => p.id === participantId && p.active)
+    if (!targetPerson) return
+
+    const roomKey = snap.room.trim().toLowerCase()
+    const pendingMatches = snap.giftEvents.filter((e) => {
+      if (e.participantId !== 0) return false
+      if (e.room && e.room.trim().toLowerCase() !== roomKey) return false
+      const evKey = e.donor.trim().toLowerCase()
+      const evKeyAt = evKey.startsWith('@') ? evKey : `@${evKey}`
+      return evKeyAt === normalizedKey
+    })
+    const displayDonor =
+      pendingMatches[0]?.donorName?.trim() ||
+      snap.giftEvents.find((e) => {
+        const evKey = e.donor.trim().toLowerCase()
+        return (evKey.startsWith('@') ? evKey : `@${evKey}`) === normalizedKey
+      })?.donorName?.trim() ||
+      donorHandle
+
+    forceImmediateSaveRef.current = true
+    setState((prev) => {
+      const target = prev.participants.find((p) => p.id === participantId && p.active)
+      if (!target) return prev
+
+      const currentRoomKey = prev.room.trim().toLowerCase()
+      let linkedPoints = 0
+      let linkedCount = 0
+      const linkedEvents: Array<{ gift: string; points: number; donorLabel: string }> = []
+
+      const nextEvents = prev.giftEvents.map((e) => {
+        if (e.participantId !== 0) return e
+        if (e.room && e.room.trim().toLowerCase() !== currentRoomKey) return e
+        const evKey = e.donor.trim().toLowerCase()
+        const evKeyAt = evKey.startsWith('@') ? evKey : `@${evKey}`
+        if (evKeyAt !== normalizedKey) return e
+
+        linkedPoints += e.points
+        linkedCount += 1
+        linkedEvents.push({
+          gift: e.gift,
+          points: e.points,
+          donorLabel: e.donorName?.trim() || e.donor,
+        })
+        return { ...e, participantId }
+      })
+
+      const nextParticipants =
+        linkedPoints > 0
+          ? prev.participants.map((p) =>
+              p.id === participantId ? { ...p, score: p.score + linkedPoints } : p,
+            )
+          : prev.participants
+
+      const nextEventScores =
+        linkedPoints > 0 && prev.activeEvent !== 'Activaciones'
+          ? addToEventScores(prev.eventScores, prev.activeEvent, participantId, linkedPoints)
+          : prev.eventScores
+
+      let nextHistory = prev.collectionHistory
+      const updatedScore = nextParticipants.find((p) => p.id === participantId)?.score
+      for (const item of linkedEvents) {
+        nextHistory = appendCollectionHistory(nextHistory, {
+          room: prev.room,
+          mode: prev.activeEvent,
+          round: prev.timers[prev.activeEvent]?.round ?? 1,
+          kind: 'assign_gift',
+          participantId,
+          participantName: target.name,
+          participantUser: target.user,
+          donorOrActor: item.donorLabel,
+          detail: `Vinculación masiva de ${item.gift} a ${target.name}`,
+          pointsDelta: item.points,
+          resultingScore: updatedScore,
+        })
+      }
+
+      const activeMech = prev.mechanics[prev.activeEvent]
+      const updated = checkAndAdvanceGoalLevel(prev, nextParticipants, nextEventScores)
+
+      return {
+        ...updated,
+        giftEvents: nextEvents,
+        collectionHistory: nextHistory,
+        donorAutoAssignRules: {
+          ...(prev.donorAutoAssignRules ?? {}),
+          [normalizedKey]: participantId,
+        },
+        mechanics:
+          linkedCount > 0
+            ? {
+                ...prev.mechanics,
+                [prev.activeEvent]: {
+                  ...activeMech,
+                  multiplierGiftProgress: activeMech.multiplierGiftProgress + linkedCount,
+                },
+              }
+            : prev.mechanics,
+      }
+    })
+
+    triggerFlash(participantId)
+    if (pendingMatches.length > 0) {
+      showToast(
+        `${pendingMatches.length} ${pendingMatches.length === 1 ? 'regalo pendiente' : 'regalos pendientes'} de ${displayDonor} vinculado/s a ${targetPerson.name} y regla fijada para próximos envíos.`,
+      )
+    } else {
+      showToast(
+        `Regla fijada: todos los próximos regalos de ${displayDonor} irán directo a ${targetPerson.name}.`,
+      )
+    }
+  }
+
+  function handleRemoveDonorRule(donorKey: string) {
+    forceImmediateSaveRef.current = true
+    setState((prev) => {
+      const nextRules = { ...(prev.donorAutoAssignRules ?? {}) }
+      delete nextRules[donorKey]
+      return {
+        ...prev,
+        donorAutoAssignRules: nextRules,
+      }
+    })
+    showToast('Regla automática del donador eliminada.')
   }
 
   function handleAssignGift(eventId: number, nextParticipantId: number) {
@@ -1905,7 +2298,7 @@ export default function WowmediaDashboard({
         participantId: nextParticipantId,
         participantName: targetPerson?.name ?? 'Sin asignar',
         participantUser: targetPerson?.user ?? '—',
-        donorOrActor: currentEvent.donor,
+        donorOrActor: currentEvent.donorName?.trim() || currentEvent.donor,
         detail:
           nextParticipantId > 0
             ? `Asignación de regalo ${currentEvent.gift}${prevPerson ? ` (antes: ${prevPerson.name})` : ''}`
@@ -2134,70 +2527,7 @@ export default function WowmediaDashboard({
       }
 
       if (action === 'finished') {
-        const activePlayers = prev.participants
-          .filter((p) => p.active)
-          .sort(
-            (a, b) =>
-              getParticipantEventScore(prev, event, b) -
-              getParticipantEventScore(prev, event, a),
-          )
-        const totalDiamonds = activePlayers.reduce(
-          (sum, p) => sum + getParticipantEventScore(prev, event, p),
-          0,
-        )
-        const topWinner = activePlayers[0]?.name ?? 'Sin ganadora'
-        const breakdown = activePlayers.map((p) => ({
-          id: p.id,
-          name: p.name,
-          user: p.user,
-          score: getParticipantEventScore(prev, event, p),
-          wins: p.wins,
-        }))
-        const nowLabel = new Date().toLocaleTimeString('es-CO', {
-          hour: '2-digit',
-          minute: '2-digit',
-        })
-        const roomKey = prev.room.trim().toLowerCase()
-        const newSession = {
-          id: `ses-${Date.now()}`,
-          dateLabel: `Hoy ${nowLabel} · Fin ${event}`,
-          room: prev.room,
-          mode: event,
-          durationLabel: formatClock(Math.max(1, cfgDur - curr.remainingSeconds), true),
-          diamonds: totalDiamonds,
-          winner: topWinner,
-          status: 'Completada' as const,
-          unassignedCount: prev.giftEvents.filter(
-            (g) =>
-              g.participantId === 0 &&
-              (!g.room || g.room.trim().toLowerCase() === roomKey),
-          ).length,
-          eventsCount: prev.totalEventsCount,
-          reason: `Finalización de ${event} (Ronda ${curr.round})`,
-          participantBreakdown: breakdown,
-        }
-        const nextHistory = appendCollectionHistory(prev.collectionHistory, {
-          room: prev.room,
-          mode: event,
-          round: curr.round,
-          kind: 'round_finish',
-          participantId: activePlayers[0]?.id ?? 0,
-          participantName: topWinner,
-          participantUser: activePlayers[0]?.user ?? '—',
-          donorOrActor: user.name || 'Operador',
-          detail: `Finalizó ${event} · Total: ${totalDiamonds.toLocaleString('es-CO')} pts`,
-          pointsDelta: 0,
-          resultingScore: totalDiamonds,
-        })
-        return {
-          ...prev,
-          collectionHistory: nextHistory,
-          timers: {
-            ...prev.timers,
-            [event]: { ...curr, status: 'finished' },
-          },
-          sessions: [newSession, ...prev.sessions.slice(0, 39)],
-        }
+        return finalizeCompetitionRound(prev, event)
       }
 
       const nextRem =
@@ -2327,6 +2657,93 @@ export default function WowmediaDashboard({
     })
   }
 
+  function handleSetMultiPkCount(nextCount: number) {
+    const safeCount = Math.max(2, Math.min(12, Math.round(nextCount || 2)))
+    forceImmediateSaveRef.current = true
+    setState((prev) => {
+      const resolved = resolveMultiPkParticipants(prev)
+      const nextIds = Array.from(
+        { length: safeCount },
+        (_, idx) => resolved.slots[idx]?.id ?? 0,
+      )
+      return {
+        ...prev,
+        multiPk: {
+          slotsCount: safeCount,
+          participantIds: nextIds,
+        },
+      }
+    })
+  }
+
+  function handleSetMultiPkSlot(slotIndex: number, participantId: number) {
+    forceImmediateSaveRef.current = true
+    setState((prev) => {
+      const resolved = resolveMultiPkParticipants(prev)
+      if (slotIndex < 0 || slotIndex >= resolved.slotsCount) return prev
+
+      const nextIds = Array.from(
+        { length: resolved.slotsCount },
+        (_, idx) => resolved.slots[idx]?.id ?? 0,
+      )
+
+      if (participantId <= 0) {
+        nextIds[slotIndex] = 0
+      } else {
+        const existingIdx = nextIds.indexOf(participantId)
+        const currentTarget = nextIds[slotIndex]
+        if (existingIdx !== -1 && existingIdx !== slotIndex) {
+          // Intercambiar posiciones si ya estaba en otro puesto del Multi PK
+          nextIds[existingIdx] = currentTarget
+        }
+        nextIds[slotIndex] = participantId
+      }
+
+      return {
+        ...prev,
+        multiPk: {
+          slotsCount: resolved.slotsCount,
+          participantIds: nextIds,
+        },
+      }
+    })
+  }
+
+  function handleFillMultiPkSlots() {
+    forceImmediateSaveRef.current = true
+    setState((prev) => {
+      const resolved = resolveMultiPkParticipants(prev)
+      const activeIds = prev.participants.filter((p) => p.active).map((p) => p.id)
+      const nextIds = Array.from(
+        { length: resolved.slotsCount },
+        (_, idx) => activeIds[idx] ?? 0,
+      )
+      return {
+        ...prev,
+        multiPk: {
+          slotsCount: resolved.slotsCount,
+          participantIds: nextIds,
+        },
+      }
+    })
+    showToast('Puestos de Multi PK completados con participantes activos.')
+  }
+
+  function handleClearMultiPkSlots() {
+    forceImmediateSaveRef.current = true
+    setState((prev) => {
+      const resolved = resolveMultiPkParticipants(prev)
+      return {
+        ...prev,
+        multiPk: {
+          slotsCount: resolved.slotsCount,
+          participantIds: Array.from({ length: resolved.slotsCount }, () => 0),
+        },
+      }
+    })
+    showToast('Puestos de Multi PK limpiados.')
+  }
+
   function handleAdjustWins(participantId: number, delta: number) {
     forceImmediateSaveRef.current = true
     setState((prev) => ({
@@ -2380,6 +2797,9 @@ export default function WowmediaDashboard({
             ...prev.mechanics.VS,
             frozen: false,
             frozenScores: {},
+            multiplierActive: false,
+            multiplierSecondsLeft: 0,
+            multiplierGiftProgress: 0,
           },
         },
       }
@@ -2393,27 +2813,68 @@ export default function WowmediaDashboard({
       return
     }
     forceImmediateSaveRef.current = true
-    setState((prev) => ({
-      ...prev,
-      eventScores: resetEventScoreBoard(prev.eventScores, event),
-      mechanics: {
-        ...prev.mechanics,
-        [event]: {
-          ...prev.mechanics[event],
-          frozen: false,
-          frozenScores: {},
+    setState((prev) => {
+      const currTimer = prev.timers[event]
+      const modeTotal = prev.participants
+        .filter((p) => p.active)
+        .reduce((sum, p) => sum + getParticipantEventScore(prev, event, p), 0)
+      const shouldAdvanceRound = modeTotal > 0 || currTimer.status === 'finished'
+      const nextRound = shouldAdvanceRound ? currTimer.round + 1 : currTimer.round
+
+      const nextHistory =
+        modeTotal > 0 || currTimer.status === 'finished'
+          ? appendCollectionHistory(prev.collectionHistory, {
+              room: prev.room,
+              mode: event,
+              round: currTimer.round,
+              kind: 'round_reset',
+              participantId: 0,
+              participantName: `${event} · Ronda ${currTimer.round}`,
+              participantUser: '—',
+              donorOrActor: user.name || 'Operador',
+              detail: `Reinicio de ${event} a 0 pts (${modeTotal.toLocaleString('es-CO')} pts conservados en Activaciones)`,
+              pointsDelta: 0,
+              resultingScore: modeTotal,
+            })
+          : prev.collectionHistory
+
+      return {
+        ...prev,
+        collectionHistory: nextHistory,
+        eventScores: resetEventScoreBoard(prev.eventScores, event),
+        timers: {
+          ...prev.timers,
+          [event]: {
+            ...currTimer,
+            remainingSeconds: prev.configs[event].durationSeconds,
+            status: 'idle',
+            round: nextRound,
+          },
         },
-      },
-      goals:
-        event === 'Metas'
-          ? { ...prev.goals, scenarioLevel: 1, extraTimeAddedSeconds: 0 }
-          : prev.goals,
-      potato:
-        event === 'Papa Quemada'
-          ? { ...prev.potato, turnScore: 0, championParticipantId: null }
-          : prev.potato,
-    }))
-    showToast(`${event} reiniciado a 0 pts. La tabla de Activaciones conserva todos sus puntos.`)
+        mechanics: {
+          ...prev.mechanics,
+          [event]: {
+            ...prev.mechanics[event],
+            fog: false,
+            frozen: false,
+            frozenScores: {},
+            multiplierActive: false,
+            multiplierSecondsLeft: 0,
+            multiplierGiftProgress: 0,
+          },
+        },
+        vs: event === 'VS' ? { ...prev.vs, revanchasCount: 0 } : prev.vs,
+        goals:
+          event === 'Metas'
+            ? { ...prev.goals, scenarioLevel: 1, extraTimeAddedSeconds: 0 }
+            : prev.goals,
+        potato:
+          event === 'Papa Quemada'
+            ? { ...prev.potato, turnScore: 0, championParticipantId: null }
+            : prev.potato,
+      }
+    })
+    showToast(`${event} reiniciado a 0 pts. Todo lo recaudado sigue en la tabla de Activaciones.`)
   }
 
   function handleSetWidgetStyle(event: EventName, style: WidgetStyle) {
@@ -2796,11 +3257,17 @@ export default function WowmediaDashboard({
                 onQuickAdjust={(id, delta) => handleQuickAdjust(id, delta, 'Activaciones')}
                 onAssignParticipantGift={handleAssignParticipantGift}
                 onAutoAssignRoomGifts={handleAutoAssignRoomGifts}
+                onSetAutoAssignTarget={handleSetAutoAssignTarget}
+                onLinkAllFromDonor={handleLinkAllFromDonor}
+                onRemoveDonorRule={handleRemoveDonorRule}
                 onResetRound={handleResetActivationsRound}
                 onSyncParticipant={handleSyncParticipantTikTok}
                 onSyncAllParticipants={handleSyncAllParticipantsTikTok}
                 syncingParticipantId={syncingParticipantId}
                 syncingAllParticipants={syncingAllParticipants}
+                remoteGifts={remoteGifts}
+                loadingRemoteGifts={loadingRemoteGifts}
+                onRefreshRemoteGifts={() => void loadTikTokGiftIcons(true)}
                 onEditParticipants={() => setEditingParticipants(true)}
                 onOpenCatalog={() => setEditingCatalog(true)}
                 onOpenRegisterGift={() => setRegisteringGift(true)}
@@ -2831,6 +3298,10 @@ export default function WowmediaDashboard({
                 onActivateMultiplier={handleActivateMultiplier}
                 onSetVsCompetitor={handleSetVsCompetitor}
                 onSwapVsCompetitors={handleSwapVsCompetitors}
+                onSetMultiPkCount={handleSetMultiPkCount}
+                onSetMultiPkSlot={handleSetMultiPkSlot}
+                onFillMultiPkSlots={handleFillMultiPkSlots}
+                onClearMultiPkSlots={handleClearMultiPkSlots}
                 onResetEventScores={handleResetEventScores}
                 onSaveSnapshot={() => handleCreateBackupSnapshot('Guardado manual en Activaciones')}
                 onRestoreSnapshot={handleRestoreSessionSnapshot}
@@ -2844,6 +3315,11 @@ export default function WowmediaDashboard({
                 onUpdateGoals={handleUpdateGoals}
                 onAdvanceGoalLevel={handleAdvanceGoalLevel}
                 onPotatoAction={handlePotatoAction}
+                remoteGifts={remoteGifts}
+                onAssignGift={handleAssignGift}
+                onAutoAssignRoomGifts={handleAutoAssignRoomGifts}
+                onLinkAllFromDonor={handleLinkAllFromDonor}
+                onRemoveDonorRule={handleRemoveDonorRule}
               />
             )}
           </>
@@ -2892,6 +3368,71 @@ export default function WowmediaDashboard({
             isLoggingOut={isLoggingOut}
           />
         )}
+
+        {tab !== 'En vivo' && (() => {
+          const globalRanking = [...state.participants]
+            .filter((p) => p.active)
+            .sort((a, b) => b.score - a.score || a.id - b.id)
+
+          return (
+            <section
+              className="panel global-standings-panel"
+              aria-label="Tabla de clasificación general siempre visible"
+            >
+              <div className="panel-head">
+                <div>
+                  <h2>Clasificación general · {state.room}</h2>
+                  <p>
+                    Siempre visible en todo el sistema · Dinámica activa: {state.activeEvent}
+                  </p>
+                </div>
+                <span className="ranking-card-badge">
+                  {globalRanking.length}{' '}
+                  {globalRanking.length === 1 ? 'participante' : 'participantes'}
+                </span>
+              </div>
+              {globalRanking.length === 0 ? (
+                <div className="empty-state" style={{ padding: 20 }}>
+                  <Icon name="users" size={18} />
+                  <strong>Sin participantes activos</strong>
+                  <span>Habilita participantes en la sala {state.room}.</span>
+                </div>
+              ) : (
+                <div className="global-standings-grid">
+                  {globalRanking.map((p, idx) => {
+                    const activeModeScore =
+                      state.activeEvent !== 'Activaciones'
+                        ? getParticipantEventScore(state, state.activeEvent, p)
+                        : null
+                    return (
+                      <button
+                        type="button"
+                        key={p.id}
+                        className="global-standing-card"
+                        onClick={() => setTab('En vivo')}
+                        title="Ir a En vivo para gestionar puntos"
+                      >
+                        <span className={`place place-${idx + 1}`}>{idx + 1}</span>
+                        <Avatar person={p} size={32} />
+                        <span className="standing-copy">
+                          <strong>{p.name}</strong>
+                          <small>
+                            {activeModeScore !== null
+                              ? `${state.activeEvent}: ${activeModeScore.toLocaleString('es-CO')} pts`
+                              : p.user}
+                          </small>
+                        </span>
+                        <span className="standing-score">
+                          {p.score.toLocaleString('es-CO')} pts
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </section>
+          )
+        })()}
       </main>
 
       <footer className="connectionbar">
@@ -3004,6 +3545,7 @@ export default function WowmediaDashboard({
               <Button
                 tone="primary"
                 onClick={() => {
+                  forceImmediateSaveRef.current = true
                   setState((prev) => ({
                     ...prev,
                     activeEvent: pendingEvent,
@@ -3012,6 +3554,23 @@ export default function WowmediaDashboard({
                       pendingEvent === 'Activaciones'
                         ? prev.eventScores
                         : resetEventScoreBoard(prev.eventScores, pendingEvent),
+                    timers:
+                      pendingEvent === 'Activaciones'
+                        ? prev.timers
+                        : {
+                            ...prev.timers,
+                            [pendingEvent]: {
+                              ...prev.timers[pendingEvent],
+                              durationSeconds: prev.configs[pendingEvent].durationSeconds,
+                              remainingSeconds: prev.configs[pendingEvent].durationSeconds,
+                              status: 'idle',
+                              round: 1,
+                            },
+                          },
+                    vs:
+                      pendingEvent === 'VS'
+                        ? { ...prev.vs, revanchasCount: 0 }
+                        : prev.vs,
                     mechanics:
                       pendingEvent === 'Activaciones'
                         ? prev.mechanics
@@ -3019,8 +3578,12 @@ export default function WowmediaDashboard({
                             ...prev.mechanics,
                             [pendingEvent]: {
                               ...prev.mechanics[pendingEvent],
+                              fog: false,
                               frozen: false,
                               frozenScores: {},
+                              multiplierActive: false,
+                              multiplierSecondsLeft: 0,
+                              multiplierGiftProgress: 0,
                             },
                           },
                   }))

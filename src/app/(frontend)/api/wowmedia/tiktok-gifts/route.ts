@@ -1,11 +1,14 @@
 import { NextResponse } from 'next/server'
+import { getTikTokConnectorStatus } from '@/lib/tiktok-connector'
+import { getLiveState } from '@/lib/wowmedia-store'
 import type { TikTokRemoteGift } from '@/types/wowmedia'
 
 export const dynamic = 'force-dynamic'
 
-const CACHE_TTL_MS = 30 * 60 * 1000
+const CACHE_TTL_MS = 10 * 60 * 1000
 
 type GiftCache = {
+  key: string
   fetchedAt: number
   gifts: TikTokRemoteGift[]
   matchedByName: Record<string, TikTokRemoteGift>
@@ -78,34 +81,79 @@ function pickIconUrl(gift: Record<string, unknown>): string | null {
   return url
 }
 
-async function loadTikTokGifts(): Promise<GiftCache> {
+async function fetchGiftsFromTarget(
+  TikTokLiveConnection: typeof import('tiktok-live-connector').TikTokLiveConnection,
+  username: string,
+  roomId?: string,
+): Promise<Array<Record<string, unknown>>> {
+  const conn = new TikTokLiveConnection(username, {
+    processInitialData: false,
+    enableExtendedGiftInfo: false,
+  })
+  return (await Promise.race([
+    roomId ? conn.fetchAvailableGifts(roomId) : conn.fetchAvailableGifts(),
+    new Promise<never>((_, reject) =>
+      setTimeout(
+        () => reject(new Error('Tiempo de espera agotado al consultar regalos de TikTok.')),
+        10000,
+      ),
+    ),
+  ])) as Array<Record<string, unknown>>
+}
+
+async function loadTikTokGifts(options: {
+  username?: string
+  roomId?: string
+  forceRefresh?: boolean
+}): Promise<GiftCache> {
+  const connector = getTikTokConnectorStatus()
+  let targetUsername = (options.username || connector.username || '').replace(/^@+/, '').trim()
+  let targetRoomId = options.roomId || (connector.status === 'connected' ? connector.roomId : undefined)
+
+  if (!targetUsername) {
+    try {
+      const liveState = await getLiveState()
+      targetUsername = (liveState.room || '').replace(/^@+/, '').trim()
+    } catch {
+      // Continuar con fallback global
+    }
+  }
+
+  const cacheKey = `${targetRoomId || ''}|${targetUsername || 'tiktok'}`.toLowerCase()
   const cached = globalRef.__wowmediaTikTokGiftCache
-  if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS && cached.gifts.length > 0) {
+  if (
+    !options.forceRefresh &&
+    cached &&
+    cached.key === cacheKey &&
+    Date.now() - cached.fetchedAt < CACHE_TTL_MS &&
+    cached.gifts.length > 0
+  ) {
     return cached
   }
 
   const { TikTokLiveConnection } = await import('tiktok-live-connector')
-  const conn = new TikTokLiveConnection('tiktok', {
-    processInitialData: false,
-    enableExtendedGiftInfo: false,
-  })
 
-  const rawGifts = (await Promise.race([
-    conn.fetchAvailableGifts(),
-    new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('Tiempo de espera agotado al consultar regalos de TikTok.')), 10000),
-    ),
-  ])) as Array<Record<string, unknown>>
+  // Consultar la sala real (para obtener regalos regionales/de evento como Cake Slice, White Rose,
+  // Santa Heart, Winter, Familia Sweet) y fusionar con el catálogo global 'tiktok' sin duplicar.
+  const requests: Array<Promise<Array<Record<string, unknown>>>> = []
+  if (targetUsername && targetUsername.toLowerCase() !== 'tiktok') {
+    requests.push(fetchGiftsFromTarget(TikTokLiveConnection, targetUsername, targetRoomId).catch(() => []))
+  }
+  requests.push(fetchGiftsFromTarget(TikTokLiveConnection, 'tiktok').catch(() => []))
+
+  const results = await Promise.all(requests)
+  const rawMerged = results.flat()
 
   const parsed: TikTokRemoteGift[] = []
-  const seenNames = new Set<string>()
+  const seenIds = new Set<number>()
 
-  for (const item of rawGifts ?? []) {
+  for (const item of rawMerged) {
     const id = Number(item.id ?? 0)
     const name = String(item.name ?? '').trim()
     const diamonds = Number(item.diamond_count ?? 0)
     const iconUrl = pickIconUrl(item)
-    if (!id || !name || !iconUrl) continue
+    if (!id || !name || !iconUrl || seenIds.has(id)) continue
+    seenIds.add(id)
 
     parsed.push({
       id,
@@ -114,7 +162,10 @@ async function loadTikTokGifts(): Promise<GiftCache> {
       iconUrl,
       isAnimated: Boolean((item.image as { is_animated?: boolean } | undefined)?.is_animated),
     })
-    seenNames.add(normalizeText(name))
+  }
+
+  if (parsed.length === 0) {
+    throw new Error('No se pudieron extraer los iconos de TikTok en este momento.')
   }
 
   // Priorizar regalos populares: primero coincidencias exactas de todos los candidatos y luego por inclusión
@@ -127,9 +178,12 @@ async function loadTikTokGifts(): Promise<GiftCache> {
     }
     if (!found) {
       for (const cand of candidates) {
+        // Evitar falsos positivos por subcadena (ej. "cat" coincidiendo con "Catrina" o "Caterpillar")
+        const escaped = cand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        const wordRegex = new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`, 'i')
         const partialMatches = parsed
-          .filter((g) => normalizeText(g.name).includes(cand))
-          .sort((a, b) => a.name.length - b.name.length || a.diamonds - b.diamonds)
+          .filter((g) => wordRegex.test(normalizeText(g.name)))
+          .sort((a, b) => a.diamonds - b.diamonds || a.name.length - b.name.length)
         if (partialMatches.length > 0) {
           found = partialMatches[0]
           break
@@ -145,6 +199,7 @@ async function loadTikTokGifts(): Promise<GiftCache> {
   parsed.sort((a, b) => a.diamonds - b.diamonds || a.name.localeCompare(b.name))
 
   const nextCache: GiftCache = {
+    key: cacheKey,
     fetchedAt: Date.now(),
     gifts: parsed,
     matchedByName,
@@ -155,15 +210,18 @@ async function loadTikTokGifts(): Promise<GiftCache> {
 
 /**
  * GET /api/wowmedia/tiktok-gifts
- * Extrae el catálogo oficial de regalos de TikTok con sus iconos reales (.webp/.png).
+ * Extrae el catálogo oficial de regalos de TikTok fusionando la sala activa y la lista global.
  */
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url)
   const q = normalizeText(searchParams.get('q') ?? '')
-  const limit = Math.min(200, Math.max(20, Number(searchParams.get('limit') ?? 120) || 120))
+  const username = searchParams.get('username') ?? undefined
+  const roomId = searchParams.get('roomId') ?? undefined
+  const forceRefresh = searchParams.get('refresh') === '1'
+  const limit = Math.min(2000, Math.max(20, Number(searchParams.get('limit') ?? 120) || 120))
 
   try {
-    const cache = await loadTikTokGifts()
+    const cache = await loadTikTokGifts({ username, roomId, forceRefresh })
     const filtered = q
       ? cache.gifts.filter((g) => normalizeText(g.name).includes(q))
       : cache.gifts

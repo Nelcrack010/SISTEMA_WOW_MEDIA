@@ -4,12 +4,19 @@ import { useEffect, useMemo, useState } from 'react'
 import { ActivationsLiveOverlay } from '@/components/obs/ActivationsLiveOverlay'
 import { LivePreviewStage } from '@/components/obs/LivePreviewStage'
 import { computeTopMvp, filterRoomGiftEvents } from '@/lib/wowmedia-defaults'
-import type { EventName, Participant, SessionReportRecord, WowmediaLiveState } from '@/types/wowmedia'
+import type {
+  EventName,
+  Participant,
+  SessionReportRecord,
+  TikTokRemoteGift,
+  WowmediaLiveState,
+} from '@/types/wowmedia'
 import {
   HistoryModal,
   type RestoreManyRow,
   type RestoreParticipantPayload,
 } from './HistoryModal'
+import { TikTokGiftBrowserModal } from './TikTokGiftBrowserModal'
 import {
   Avatar,
   Button,
@@ -36,11 +43,17 @@ export function ActivationsView({
   onQuickAdjust,
   onAssignParticipantGift,
   onAutoAssignRoomGifts,
+  onSetAutoAssignTarget,
+  onLinkAllFromDonor,
+  onRemoveDonorRule,
   onResetRound,
   onSyncParticipant,
   onSyncAllParticipants,
   syncingParticipantId,
   syncingAllParticipants,
+  remoteGifts = [],
+  loadingRemoteGifts = false,
+  onRefreshRemoteGifts,
   onEditParticipants,
   onOpenCatalog,
   onOpenRegisterGift,
@@ -59,13 +72,24 @@ export function ActivationsView({
   flashParticipantId: number | null
   onAdjust: (p: Participant) => void
   onQuickAdjust: (participantId: number, delta: number) => void
-  onAssignParticipantGift: (participantId: number, giftName: string, iconUrl?: string) => void
+  onAssignParticipantGift: (
+    participantId: number,
+    giftName: string,
+    iconUrl?: string,
+    meta?: { tiktokGiftId?: number; diamonds?: number },
+  ) => void
   onAutoAssignRoomGifts: () => void
+  onSetAutoAssignTarget: (participantId: number | null) => void
+  onLinkAllFromDonor: (donorHandle: string, participantId: number) => void
+  onRemoveDonorRule: (donorKey: string) => void
   onResetRound: () => void
   onSyncParticipant: (participantId: number) => void
   onSyncAllParticipants: () => void
   syncingParticipantId: number | null
   syncingAllParticipants: boolean
+  remoteGifts?: TikTokRemoteGift[]
+  loadingRemoteGifts?: boolean
+  onRefreshRemoteGifts?: () => void
   onEditParticipants: () => void
   onOpenCatalog: () => void
   onOpenRegisterGift: () => void
@@ -83,7 +107,7 @@ export function ActivationsView({
   const [query, setQuery] = useState('')
   const [participantSearch, setParticipantSearch] = useState('')
   const [pickingGiftFor, setPickingGiftFor] = useState<Participant | null>(null)
-  const [giftPickerFilter, setGiftPickerFilter] = useState<'1pt' | 'todos'>('1pt')
+  const [showAllIconsBrowser, setShowAllIconsBrowser] = useState(false)
   const [confirmReset, setConfirmReset] = useState(false)
   const [showHistoryModal, setShowHistoryModal] = useState(false)
   const [showOverlayPreview, setShowOverlayPreview] = useState(false)
@@ -128,6 +152,38 @@ export function ActivationsView({
     [roomEvents],
   )
 
+  const pendingByDonor = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const ev of roomEvents) {
+      if (ev.participantId !== 0) continue
+      const k = ev.donor.trim().toLowerCase()
+      const keyAt = k.startsWith('@') ? k : `@${k}`
+      counts.set(keyAt, (counts.get(keyAt) ?? 0) + 1)
+    }
+    return counts
+  }, [roomEvents])
+
+  const donorRulesList = useMemo(() => {
+    const rules = state.donorAutoAssignRules ?? {}
+    return Object.entries(rules)
+      .map(([donorKey, pId]) => {
+        const person = active.find((p) => p.id === pId)
+        if (!person) return null
+        const sampleEv = roomEvents.find((ev) => {
+          const k = ev.donor.trim().toLowerCase()
+          return (k.startsWith('@') ? k : `@${k}`) === donorKey
+        })
+        return {
+          donorKey,
+          donorLabel: sampleEv?.donorName?.trim() || donorKey,
+          participantName: person.name,
+        }
+      })
+      .filter((x): x is { donorKey: string; donorLabel: string; participantName: string } =>
+        Boolean(x),
+      )
+  }, [state.donorAutoAssignRules, active, roomEvents])
+
   const visibleEvents = useMemo(() => {
     const q = query.trim().toLowerCase()
     return roomEvents.filter((e) => {
@@ -138,8 +194,10 @@ export function ActivationsView({
         (filter === 'Grandes (1k+)' && e.points >= 1000)
       const matchesQuery =
         !q ||
+        (e.donorName ?? '').toLowerCase().includes(q) ||
         e.donor.toLowerCase().includes(q) ||
-        e.gift.toLowerCase().includes(q)
+        e.gift.toLowerCase().includes(q) ||
+        (e.receiverName ?? '').toLowerCase().includes(q)
       return matchesFilter && matchesQuery
     })
   }, [roomEvents, filter, query])
@@ -172,8 +230,8 @@ export function ActivationsView({
           <Button icon="users" onClick={onEditParticipants}>
             Participantes ({active.length}/{state.participants.length})
           </Button>
-          <Button icon="gift" onClick={onOpenCatalog}>
-            Iconos TikTok ({state.giftCatalog.length})
+          <Button icon="gift" onClick={() => setShowAllIconsBrowser(true)}>
+            Iconos TikTok ({remoteGifts.length > 0 ? remoteGifts.length : state.giftCatalog.length})
           </Button>
           <Button
             icon="rotate"
@@ -433,7 +491,7 @@ export function ActivationsView({
                 <input
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Buscar donador"
+                  placeholder="Buscar cuenta o regalo"
                 />
               </div>
               <Button icon="plus" onClick={onOpenRegisterGift} disabled={!isActive}>
@@ -442,7 +500,7 @@ export function ActivationsView({
             </div>
           </div>
 
-          <div className="quick-filters">
+          <div className="quick-filters" style={{ flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
             {(['Todos', 'Vinculado', 'Sin vincular', 'Grandes (1k+)'] as const).map((x) => (
               <button
                 type="button"
@@ -454,7 +512,89 @@ export function ActivationsView({
                 {x === 'Sin vincular' ? ` (${unassignedCount})` : ''}
               </button>
             ))}
+
+            <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)' }}>
+                Auto-asignar nuevos a:
+              </span>
+              <select
+                className="participant-select"
+                value={state.autoAssignTargetId ?? 0}
+                onChange={(e) => {
+                  const nextId = Number(e.target.value)
+                  onSetAutoAssignTarget(nextId > 0 ? nextId : null)
+                }}
+                disabled={!isActive}
+                title="Elige Automático (por destinatario, icono único o @usuario) o fija una sola participante para recibir todos los regalos nuevos."
+              >
+                <option value={0}>Automático (destinatario / icono)</option>
+                {active.map((p) => (
+                  <option value={p.id} key={p.id}>
+                    Solo {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
+
+          {donorRulesList.length > 0 && (
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                gap: 6,
+                marginBottom: 10,
+                padding: '6px 10px',
+                borderRadius: 10,
+                background: 'var(--success-bg)',
+                border: '1px solid var(--success-border)',
+                fontSize: 12,
+              }}
+            >
+              <strong style={{ color: 'var(--success-text)', fontSize: 11 }}>
+                Donadores fijos:
+              </strong>
+              {donorRulesList.map((rule) => (
+                <span
+                  key={rule.donorKey}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    padding: '2px 8px',
+                    borderRadius: 99,
+                    background: '#fff',
+                    border: '1px solid var(--success-border)',
+                    color: 'var(--text-primary)',
+                    fontWeight: 600,
+                    fontSize: 11,
+                  }}
+                >
+                  <span>
+                    {rule.donorLabel} → {rule.participantName}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onRemoveDonorRule(rule.donorKey)}
+                    disabled={!isActive}
+                    title={`Quitar regla automática de ${rule.donorLabel}`}
+                    style={{
+                      border: 'none',
+                      background: 'transparent',
+                      color: 'var(--text-muted)',
+                      padding: 0,
+                      lineHeight: 1,
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
 
           {unassignedCount > 0 && (
             <div className="unassigned">
@@ -466,7 +606,7 @@ export function ActivationsView({
                   {unassignedCount}{' '}
                   {unassignedCount === 1 ? 'regalo sin asignar' : 'regalos sin asignar'} en {state.room}
                 </strong>
-                <span>Auto-asigna por @usuario o elige manualmente el participante.</span>
+                <span>Auto-asigna por modo foco, destinatario, icono único o @usuario.</span>
               </div>
               <div className="unassigned-actions">
                 <button type="button" onClick={onAutoAssignRoomGifts} disabled={!isActive}>
@@ -500,25 +640,55 @@ export function ActivationsView({
                     </td>
                   </tr>
                 ) : (
-                  visibleEvents.map((e) => (
+                  visibleEvents.map((e) => {
+                    const donorLabel = e.donorName?.trim() || e.donor
+                    const handleRaw = e.donor.startsWith('@') ? e.donor : `@${e.donor}`
+                    const donorRuleKey = handleRaw.trim().toLowerCase()
+                    const linkedRuleParticipantId = state.donorAutoAssignRules?.[donorRuleKey]
+                    const isPinnedToThis =
+                      e.participantId > 0 && linkedRuleParticipantId === e.participantId
+                    const pendingForDonor = pendingByDonor.get(donorRuleKey) ?? 0
+                    const assignedPersonName =
+                      e.participantId > 0
+                        ? active.find((p) => p.id === e.participantId)?.name
+                        : undefined
+                    return (
                     <tr key={e.id} className={e.participantId === 0 ? 'row-unassigned' : ''}>
                       <td>
                         <a
                           className="tiktok-account-link donor-link"
-                          href={`https://www.tiktok.com/${e.donor.startsWith('@') ? e.donor : `@${e.donor}`}`}
+                          href={`https://www.tiktok.com/${encodeURIComponent(handleRaw).replace('%40', '@')}`}
                           target="_blank"
                           rel="noreferrer"
-                          title={`Ver perfil de ${e.donor} en TikTok`}
+                          title={`Ver perfil de ${donorLabel} (${handleRaw}) en TikTok`}
                         >
                           <TikTokLogo size={11} />
-                          <strong>{e.donor}</strong>
+                          <strong>{donorLabel}</strong>
                         </a>
+                        {e.receiverName && (
+                          <small
+                            style={{
+                              display: 'block',
+                              fontSize: 11,
+                              color: 'var(--text-muted)',
+                              marginTop: 2,
+                            }}
+                          >
+                            Para: {e.receiverName}
+                          </small>
+                        )}
                       </td>
                       <td>
                         <span className="destination gift-table-icon" title={e.gift}>
                           <GiftBadgeIcon
                             name={e.gift}
-                            iconUrl={resolveGiftIconUrl(e.gift, state.giftCatalog)}
+                            iconUrl={resolveGiftIconUrl(
+                              e.gift,
+                              state.giftCatalog,
+                              e.giftIconUrl,
+                              e.tiktokGiftId,
+                              remoteGifts,
+                            )}
                             size={24}
                           />
                         </span>
@@ -526,22 +696,61 @@ export function ActivationsView({
                       <td className="points">+{e.points.toLocaleString('es-CO')}</td>
                       <td className="time">{e.time}</td>
                       <td>
-                        <select
-                          className={`participant-select ${e.participantId === 0 ? 'is-unassigned' : ''}`}
-                          value={e.participantId}
-                          onChange={(x) => onAssignGift(e.id, Number(x.target.value))}
-                          disabled={!isActive}
-                        >
-                          <option value={0}>Sin asignar</option>
-                          {active.map((p) => (
-                            <option value={p.id} key={p.id}>
-                              {p.name}
-                            </option>
-                          ))}
-                        </select>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
+                          <select
+                            className={`participant-select ${e.participantId === 0 ? 'is-unassigned' : ''}`}
+                            value={e.participantId}
+                            onChange={(x) => onAssignGift(e.id, Number(x.target.value))}
+                            disabled={!isActive}
+                          >
+                            <option value={0}>Sin asignar</option>
+                            {active.map((p) => (
+                              <option value={p.id} key={p.id}>
+                                {p.name}
+                              </option>
+                            ))}
+                          </select>
+
+                          {e.participantId > 0 && assignedPersonName && (
+                            <button
+                              type="button"
+                              disabled={!isActive}
+                              onClick={() => {
+                                if (isPinnedToThis && pendingForDonor === 0) {
+                                  onRemoveDonorRule(donorRuleKey)
+                                } else {
+                                  onLinkAllFromDonor(handleRaw, e.participantId)
+                                }
+                              }}
+                              title={
+                                isPinnedToThis && pendingForDonor === 0
+                                  ? `Todos los regalos de ${donorLabel} van a ${assignedPersonName}. Clic para quitar.`
+                                  : `Vincula todos los regalos pendientes de ${donorLabel} y sus próximos envíos a ${assignedPersonName}.`
+                              }
+                              style={{
+                                border: `1px solid ${isPinnedToThis ? 'var(--success-border)' : 'var(--brand-200)'}`,
+                                background: isPinnedToThis ? 'var(--success-bg)' : 'var(--brand-50)',
+                                color: isPinnedToThis ? 'var(--success-text)' : 'var(--brand-700)',
+                                borderRadius: 99,
+                                padding: '2px 8px',
+                                fontSize: 10.5,
+                                fontWeight: 700,
+                                lineHeight: 1.3,
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {isPinnedToThis && pendingForDonor === 0
+                                ? '✓ Fijo para este usuario (quitar)'
+                                : pendingForDonor > 0
+                                  ? `Vincular todos (+${pendingForDonor})`
+                                  : 'Vincular todos los suyos'}
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
-                  ))
+                    )
+                  })
                 )}
               </tbody>
             </table>
@@ -549,84 +758,27 @@ export function ActivationsView({
         </section>
       </div>
 
-      {/* Selector flotante de iconos TikTok — nunca se recorta en scroll y se cierra al clic fuera o Escape */}
-      {pickingGiftFor && (
-        <div className="modal-backdrop" onMouseDown={() => setPickingGiftFor(null)}>
-          <div
-            className="gift-picker-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-label={`Elegir icono de TikTok para ${pickingGiftFor.name}`}
-            onMouseDown={(e) => e.stopPropagation()}
-          >
-            <div className="gift-picker-modal-head">
-              <div>
-                <span>ICONOS ACTIVADORES DE TIKTOK</span>
-                <h3>Vincular icono a {pickingGiftFor.name}</h3>
-              </div>
-              <button type="button" className="icon-btn" onClick={() => setPickingGiftFor(null)}>
-                <Icon name="x" size={16} />
-              </button>
-            </div>
-            <div className="quick-filters compact" style={{ padding: '0 0 10px' }}>
-              <button
-                type="button"
-                className={giftPickerFilter === '1pt' ? 'active' : ''}
-                onClick={() => setGiftPickerFilter('1pt')}
-              >
-                Activadores 1 pt
-              </button>
-              <button
-                type="button"
-                className={giftPickerFilter === 'todos' ? 'active' : ''}
-                onClick={() => setGiftPickerFilter('todos')}
-              >
-                Todos ({state.giftCatalog.length})
-              </button>
-            </div>
-            <div className="gift-picker-modal-grid">
-              {state.giftCatalog
-                .filter((g) => {
-                  if (giftPickerFilter === 'todos') return true
-                  const coinPrice = g.diamonds && g.diamonds > 0 ? g.diamonds : g.points
-                  return coinPrice === 1
-                })
-                .map((g) => {
-                  const isSelected = pickingGiftFor.gift === g.name
-                  const coinPrice = g.diamonds && g.diamonds > 0 ? g.diamonds : g.points
-                  const inUseBy = active.find(
-                    (other) =>
-                      other.id !== pickingGiftFor.id &&
-                      normalizeGiftKey(other.gift) === normalizeGiftKey(g.name),
-                  )
-                  return (
-                    <button
-                      type="button"
-                      key={g.id}
-                      className={`gift-picker-tile ${isSelected ? 'selected' : ''} ${inUseBy ? 'is-in-use' : ''}`}
-                      onClick={() => {
-                        onAssignParticipantGift(pickingGiftFor.id, g.name, g.iconUrl)
-                        setPickingGiftFor(null)
-                      }}
-                      title={
-                        inUseBy
-                          ? `${g.name} (${coinPrice} pt) · En uso por ${inUseBy.name}`
-                          : `${g.name} · ${coinPrice.toLocaleString('es-CO')} ${coinPrice === 1 ? 'moneda' : 'monedas'} TikTok`
-                      }
-                    >
-                      <GiftBadgeIcon name={g.name} iconUrl={g.iconUrl} size={38} />
-                      <span>{g.name}</span>
-                      <small className="gift-picker-price">
-                        {inUseBy
-                          ? `En uso: ${inUseBy.name}`
-                          : `${coinPrice.toLocaleString('es-CO')} ${coinPrice === 1 ? 'pt · Libre' : 'monedas'}`}
-                      </small>
-                    </button>
-                  )
-                })}
-            </div>
-          </div>
-        </div>
+      {/* Navegador completo de TODOS los iconos oficiales de TikTok con búsqueda, filtro de valor y asignación */}
+      {(pickingGiftFor || showAllIconsBrowser) && (
+        <TikTokGiftBrowserModal
+          participants={state.participants}
+          initialParticipantId={pickingGiftFor?.id ?? null}
+          giftCatalog={state.giftCatalog}
+          remoteGifts={remoteGifts}
+          loadingRemote={loadingRemoteGifts}
+          onRefreshRemote={() => onRefreshRemoteGifts?.()}
+          onAssign={(participantId, gift) => {
+            onAssignParticipantGift(participantId, gift.name, gift.iconUrl, {
+              tiktokGiftId: gift.tiktokGiftId,
+              diamonds: gift.diamonds,
+            })
+          }}
+          onOpenManualCatalog={onOpenCatalog}
+          onClose={() => {
+            setPickingGiftFor(null)
+            setShowAllIconsBrowser(false)
+          }}
+        />
       )}
 
       {/* Vista previa transparente del overlay vertical de Activaciones */}

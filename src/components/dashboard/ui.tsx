@@ -351,12 +351,24 @@ export function resolveGiftIconUrl(
   giftName: string,
   catalog?: GiftCatalogItem[],
   explicitUrl?: string,
+  tiktokGiftId?: number,
+  remoteGifts?: Array<{ id: number; name: string; iconUrl: string }>,
 ): string | undefined {
   if (explicitUrl) return explicitUrl
-  if (!catalog) return undefined
   const key = normalizeGiftKey(giftName)
+
+  if (tiktokGiftId && tiktokGiftId > 0) {
+    const byCatalogId = catalog?.find((g) => g.tiktokGiftId === tiktokGiftId)?.iconUrl
+    if (byCatalogId) return byCatalogId
+    const byRemoteId = remoteGifts?.find((g) => g.id === tiktokGiftId)?.iconUrl
+    if (byRemoteId) return byRemoteId
+  }
+
   if (!key) return undefined
-  return catalog.find((g) => normalizeGiftKey(g.name) === key)?.iconUrl
+  return (
+    catalog?.find((g) => normalizeGiftKey(g.name) === key)?.iconUrl ??
+    remoteGifts?.find((g) => normalizeGiftKey(g.name) === key)?.iconUrl
+  )
 }
 
 /**

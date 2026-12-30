@@ -13,7 +13,11 @@ import fs from 'fs'
 import http from 'http'
 import os from 'os'
 import path from 'path'
-import { addToEventScores, appendCollectionHistory } from '@/lib/wowmedia-defaults'
+import {
+  addToEventScores,
+  appendCollectionHistory,
+  resolveAutoAssignParticipant,
+} from '@/lib/wowmedia-defaults'
 import { syncActiveRoomParticipants, updateLiveState } from '@/lib/wowmedia-store'
 import type { WowmediaLiveState, GiftCatalogItem } from '@/types/wowmedia'
 
@@ -61,8 +65,11 @@ export type TikTokWorkerEvent =
       avatarUrl?: string
       giftName: string
       giftId: number
+      giftIconUrl?: string
       repeatCount: number
       points: number
+      toUsername?: string
+      toDisplayName?: string
     }
   | { type: 'member'; username: string; displayName: string; avatarUrl?: string }
   | { type: 'like'; username: string; displayName: string; avatarUrl?: string; likeCount: number }
@@ -177,6 +184,78 @@ function extractUserAvatar(user: Record<string, unknown> | undefined): string | 
   return undefined
 }
 
+function extractGiftIconUrl(event: Record<string, unknown>): string | undefined {
+  const giftObj = event.gift as Record<string, unknown> | undefined
+  const extInfo = event.extendedGiftInfo as Record<string, unknown> | undefined
+  const giftDetails = event.giftDetails as Record<string, unknown> | undefined
+  const candidates = [
+    (extInfo?.image as Record<string, unknown> | undefined)?.url_list,
+    (extInfo?.image as Record<string, unknown> | undefined)?.urlList,
+    (extInfo?.icon as Record<string, unknown> | undefined)?.url_list,
+    (extInfo?.icon as Record<string, unknown> | undefined)?.urlList,
+    (giftObj?.image as Record<string, unknown> | undefined)?.urlList,
+    (giftObj?.image as Record<string, unknown> | undefined)?.url_list,
+    (giftObj?.icon as Record<string, unknown> | undefined)?.urlList,
+    (giftObj?.icon as Record<string, unknown> | undefined)?.url_list,
+    (giftDetails?.giftImage as Record<string, unknown> | undefined)?.giftPictureUrl,
+  ]
+  for (const item of candidates) {
+    if (typeof item === 'string' && item.startsWith('http')) return item
+    if (Array.isArray(item)) {
+      const first = item.find((u) => typeof u === 'string' && u.startsWith('http'))
+      if (typeof first === 'string') return first
+    }
+  }
+  return undefined
+}
+
+async function resolveRoomFromApiLive(username: string): Promise<{
+  roomId?: string
+  isLive?: boolean
+  displayName?: string
+  avatarUrl?: string
+}> {
+  try {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 7000)
+    const url = `https://www.tiktok.com/api-live/user/room/?aid=1988&sourceType=54&uniqueId=${encodeURIComponent(username)}`
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        Accept: 'application/json',
+        'Accept-Language': 'es-419,es;q=0.9,en;q=0.8',
+        Referer: `https://www.tiktok.com/@${encodeURIComponent(username)}`,
+      },
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+    clearTimeout(timer)
+    if (!res.ok) return {}
+    const json = (await res.json()) as {
+      data?: {
+        user?: Record<string, unknown>
+        liveRoom?: Record<string, unknown>
+      }
+    }
+    const user = json.data?.user
+    const rawRoomId =
+      typeof user?.roomId === 'string' && user.roomId !== '0'
+        ? user.roomId
+        : undefined
+    const status = Number(user?.status ?? json.data?.liveRoom?.status ?? 0)
+    const isLive = Boolean(rawRoomId && status === 2)
+    return {
+      roomId: rawRoomId,
+      isLive,
+      displayName: typeof user?.nickname === 'string' ? user.nickname : undefined,
+      avatarUrl: extractUserAvatar(user),
+    }
+  } catch {
+    return {}
+  }
+}
+
 async function connectDirectTikTok(rawUsername: string): Promise<void> {
   const store = getStore()
   const username = rawUsername.replace(/^@+/, '').trim()
@@ -215,19 +294,79 @@ async function connectDirectTikTok(rawUsername: string): Promise<void> {
       })
     })
 
+    const seenGiftKeys = new Map<string, number>()
+    const markGiftSeen = (key: string): boolean => {
+      const now = Date.now()
+      if (seenGiftKeys.size > 400) {
+        for (const [k, ts] of seenGiftKeys.entries()) {
+          if (now - ts > 180000) seenGiftKeys.delete(k)
+        }
+      }
+      if (seenGiftKeys.has(key)) return true
+      seenGiftKeys.set(key, now)
+      return false
+    }
+
     connection.on(WebcastEvent.GIFT, (rawEvent) => {
       const event = rawEvent as unknown as Record<string, unknown>
       const user = event.user as Record<string, unknown> | undefined
+      const toUser = event.toUser as Record<string, unknown> | undefined
+      const common = event.common as Record<string, unknown> | undefined
+      const giftObj = event.gift as Record<string, unknown> | undefined
+      const giftDetails = event.giftDetails as Record<string, unknown> | undefined
+      const extInfo = event.extendedGiftInfo as Record<string, unknown> | undefined
+
       const donorUser = String(user?.uniqueId ?? user?.displayId ?? 'desconocido')
       const displayName = String(user?.nickname ?? donorUser)
-      const isFinal = event.repeatEnd === true || event.giftType !== 1
-      if (!isFinal) return
+      const toUsername = typeof toUser?.uniqueId === 'string' && toUser.uniqueId.trim()
+        ? toUser.uniqueId.trim()
+        : typeof toUser?.displayId === 'string' && toUser.displayId.trim()
+          ? toUser.displayId.trim()
+          : undefined
+      const toDisplayName = String(
+        toUser?.nickname ?? event.toMemberNickname ?? toUsername ?? '',
+      ).trim() || undefined
+      const receiverName = toDisplayName ?? toUsername ?? ''
 
-      const extInfo = event.extendedGiftInfo as Record<string, unknown> | undefined
-      const repeatCount = Number(event.repeatCount ?? 1) || 1
-      const giftId = Number(event.giftId ?? 0) || 0
-      const giftName = String(extInfo?.name ?? event.giftName ?? `Gift#${giftId}`)
-      const pointsPerUnit = Number(extInfo?.diamondCount ?? event.diamondCount ?? 0) || 0
+      // En tiktok-live-connector v2.6 (proto v3): type/combo/diamondCount viven en event.gift
+      // y repeatEnd llega como número (0 o 1), no booleano.
+      const giftType = Number(
+        giftObj?.type ?? giftDetails?.giftType ?? extInfo?.type ?? event.giftType ?? 0,
+      )
+      const isComboGift =
+        giftType === 1 || giftObj?.combo === true || extInfo?.combo === true
+      const isRepeatEnd = event.repeatEnd === true || Number(event.repeatEnd) === 1
+      if (isComboGift && !isRepeatEnd) return
+
+      const repeatCount = Math.max(1, Number(event.repeatCount ?? 1) || 1)
+      const giftId = Number(event.giftId ?? giftObj?.id ?? extInfo?.id ?? 0) || 0
+      const msgId = String(common?.msgId ?? '').trim()
+      const groupId = String(event.groupId ?? '').trim()
+
+      // Evitar duplicados exactos por msgId o cierre repetido del mismo combo (groupId)
+      if (msgId && markGiftSeen(`msg:${msgId}`)) return
+      if (isComboGift && groupId && groupId !== '0') {
+        if (markGiftSeen(`grp:${donorUser}:${giftId}:${groupId}`)) return
+      }
+
+      const giftName = String(
+        extInfo?.name ?? giftObj?.name ?? giftDetails?.giftName ?? event.giftName ?? `Gift#${giftId}`,
+      )
+      const pointsPerUnit =
+        Number(
+          giftObj?.diamondCount ??
+            extInfo?.diamond_count ??
+            extInfo?.diamondCount ??
+            giftDetails?.diamondCount ??
+            event.diamondCount ??
+            0,
+        ) || 0
+
+      console.log(
+        `[TikTok GIFT] @${donorUser} -> ${giftName} (id=${giftId}) x${repeatCount} = ${pointsPerUnit * repeatCount} pts${receiverName ? ` [para: ${receiverName}]` : ''}`,
+      )
+
+      const giftIconUrl = extractGiftIconUrl(event)
 
       void applyTikTokEvent({
         type: 'gift',
@@ -236,8 +375,11 @@ async function connectDirectTikTok(rawUsername: string): Promise<void> {
         avatarUrl: extractUserAvatar(user),
         giftName,
         giftId,
+        giftIconUrl,
         repeatCount,
         points: pointsPerUnit * repeatCount,
+        toUsername,
+        toDisplayName,
       })
     })
 
@@ -266,7 +408,7 @@ async function connectDirectTikTok(rawUsername: string): Promise<void> {
 
     connection.on(WebcastEvent.ROOM_USER, (rawEvent) => {
       const event = rawEvent as unknown as Record<string, unknown>
-      const count = Number(event.viewerCount ?? 0)
+      const count = Number(event.total ?? event.viewerCount ?? event.totalUser ?? 0)
       if (Number.isFinite(count) && count >= 0) {
         void applyTikTokEvent({ type: 'roomInfo', viewerCount: count })
       }
@@ -282,9 +424,17 @@ async function connectDirectTikTok(rawUsername: string): Promise<void> {
       store.directConnection = null
     })
 
-    const state = (await connection.connect()) as { roomId?: string }
-    let roomDisplayName: string | undefined
-    let roomAvatarUrl: string | undefined
+    // Obtener roomId directo desde api-live/user/room/ para evitar fallos cuando el HTML devuelve SIGI_STATE vacío
+    const preResolved = await resolveRoomFromApiLive(username)
+    if (preResolved.roomId && preResolved.isLive === false) {
+      throw new Error(`@${username} no está transmitiendo en vivo en este momento.`)
+    }
+
+    const state = (await (preResolved.roomId
+      ? connection.connect(preResolved.roomId)
+      : connection.connect())) as { roomId?: string }
+    let roomDisplayName: string | undefined = preResolved.displayName
+    let roomAvatarUrl: string | undefined = preResolved.avatarUrl
     let viewerCount: number | undefined
 
     try {
@@ -292,7 +442,7 @@ async function connectDirectTikTok(rawUsername: string): Promise<void> {
       const dataNode = (info?.data as Record<string, unknown> | undefined) ?? info
       const owner = dataNode?.owner as Record<string, unknown> | undefined
       if (typeof owner?.nickname === 'string') roomDisplayName = owner.nickname
-      roomAvatarUrl = extractUserAvatar(owner)
+      roomAvatarUrl = extractUserAvatar(owner) ?? roomAvatarUrl
       if (typeof dataNode?.user_count === 'number') viewerCount = dataNode.user_count
     } catch {
       // Datos adicionales opcionales
@@ -302,7 +452,7 @@ async function connectDirectTikTok(rawUsername: string): Promise<void> {
       type: 'status',
       status: 'connected',
       username,
-      roomId: state?.roomId ? String(state.roomId) : undefined,
+      roomId: state?.roomId ? String(state.roomId) : preResolved.roomId,
       roomDisplayName,
       roomAvatarUrl,
       viewerCount,
@@ -534,10 +684,14 @@ async function applyGiftToState(
       const totalPoints = pointsPerUnit * repeatCount
 
       const donorHandle = `@${event.username}`
-      const participant =
-        state.participants.find(
-          (p) => p.active && p.user.toLowerCase() === donorHandle.toLowerCase(),
-        ) ?? null
+      const donorAccountName = event.displayName?.trim() || donorHandle
+      const participant = resolveAutoAssignParticipant(state, {
+        donorHandle,
+        giftName: catalogItem?.name ?? event.giftName,
+        tiktokGiftId: event.giftId || catalogItem?.tiktokGiftId,
+        receiverUser: event.toUsername,
+        receiverName: event.toDisplayName,
+      })
 
       const activeMech = state.mechanics[state.activeEvent]
       const multiplier = activeMech.multiplierActive ? activeMech.multiplierFactor : 1
@@ -580,8 +734,8 @@ async function applyGiftToState(
         participantId: participant?.id ?? 0,
         participantName: updatedTarget?.name ?? 'Sin asignar',
         participantUser: updatedTarget?.user ?? '—',
-        donorOrActor: donorHandle,
-        detail: `Regalo ${giftLabel}${event.repeatCount > 1 ? ` x${event.repeatCount}` : ''}`,
+        donorOrActor: donorAccountName,
+        detail: `Regalo ${giftLabel}${event.repeatCount > 1 ? ` x${event.repeatCount}` : ''}${event.toDisplayName ? ` (para ${event.toDisplayName})` : ''}`,
         pointsDelta: effectivePoints,
         resultingScore: updatedTarget?.score,
         multiplierApplied: activeMech.multiplierActive ? activeMech.multiplierFactor : undefined,
@@ -603,13 +757,18 @@ async function applyGiftToState(
           {
             id: nextEventId,
             donor: donorHandle,
+            donorName: donorAccountName,
             gift: giftLabel,
+            giftIconUrl: catalogItem?.iconUrl ?? event.giftIconUrl,
             points: effectivePoints,
             time: timeStr,
             participantId: participant?.id ?? 0,
             room: state.room,
             source: 'tiktok',
             externalId,
+            tiktokGiftId: event.giftId || catalogItem?.tiktokGiftId,
+            receiverUser: event.toUsername ? `@${event.toUsername.replace(/^@+/, '')}` : undefined,
+            receiverName: event.toDisplayName,
           },
           ...state.giftEvents.slice(0, 199),
         ],
@@ -641,6 +800,7 @@ async function applyLikeToState(
       if (pointsEarned <= 0) return null
 
       const donorHandle = `@${event.username}`
+      const donorAccountName = event.displayName?.trim() || donorHandle
       const participant =
         state.participants.find(
           (p) => p.active && p.user.toLowerCase() === donorHandle.toLowerCase(),
@@ -668,7 +828,7 @@ async function applyLikeToState(
         participantId: participant.id,
         participantName: participant.name,
         participantUser: participant.user,
-        donorOrActor: donorHandle,
+        donorOrActor: donorAccountName,
         detail: `Tap-Tap (${likeCount} likes)`,
         pointsDelta: pointsEarned,
         resultingScore: updatedTarget?.score,

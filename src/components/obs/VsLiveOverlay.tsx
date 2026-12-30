@@ -356,7 +356,7 @@ export function VsLiveOverlay({
           <div className="tt-vs-bar-scores-row">
             <div className={`tt-vs-bar-score side-left ${hideRankTelemetry ? 'is-fogged' : ''}`}>
               <b>{hideRankTelemetry ? '???' : leftScore.toLocaleString('es-CO')}</b>
-              <small>{hideRankTelemetry ? '??%' : `${vsMetrics.leftPercent}%`}</small>
+              <small>pts</small>
             </div>
 
             {isCriticalCountdown ? (
@@ -374,7 +374,7 @@ export function VsLiveOverlay({
             )}
 
             <div className={`tt-vs-bar-score side-right ${hideRankTelemetry ? 'is-fogged' : ''}`}>
-              <small>{hideRankTelemetry ? '??%' : `${vsMetrics.rightPercent}%`}</small>
+              <small>pts</small>
               <b>{hideRankTelemetry ? '???' : rightScore.toLocaleString('es-CO')}</b>
             </div>
           </div>

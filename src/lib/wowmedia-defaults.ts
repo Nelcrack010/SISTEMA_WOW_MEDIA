@@ -447,6 +447,10 @@ export function createInitialLiveState(): WowmediaLiveState {
       rightParticipantId: 2,
       revanchasCount: 0,
     },
+    multiPk: {
+      slotsCount: 4,
+      participantIds: [1, 2, 3, 4],
+    },
     goals: {
       mode: 'escenario',
       representativeId: 1,
@@ -601,6 +605,43 @@ export function resetEventScoreBoard(
 }
 
 /**
+ * Resuelve los slots configurables de Multi PK respetando la cantidad exacta elegida por el operador.
+ * Si el estado aún no tiene `multiPk` configurado (compatibilidad hacia atrás), toma los primeros activos.
+ */
+export function resolveMultiPkParticipants(
+  state: Pick<WowmediaLiveState, 'participants' | 'multiPk'>,
+): {
+  slotsCount: number
+  slots: Array<Participant | null>
+  assigned: Participant[]
+} {
+  const active = state.participants.filter((p) => p.active)
+  const rawCount = state.multiPk?.slotsCount
+  const slotsCount =
+    typeof rawCount === 'number' && Number.isFinite(rawCount)
+      ? Math.max(2, Math.min(12, Math.round(rawCount)))
+      : Math.max(2, Math.min(8, active.length || 4))
+
+  const hasSavedSlots = Array.isArray(state.multiPk?.participantIds)
+  const savedIds = hasSavedSlots
+    ? state.multiPk!.participantIds
+    : active.slice(0, slotsCount).map((p) => p.id)
+
+  const seen = new Set<number>()
+  const slots: Array<Participant | null> = Array.from({ length: slotsCount }, (_, idx) => {
+    const id = savedIds[idx] ?? 0
+    if (!id || seen.has(id)) return null
+    const found = active.find((p) => p.id === id)
+    if (!found) return null
+    seen.add(id)
+    return found
+  })
+
+  const assigned = slots.filter((p): p is Participant => Boolean(p))
+  return { slotsCount, slots, assigned }
+}
+
+/**
  * Obtiene el puntaje que debe mostrarse en un widget OBS considerando el estado de Congelados.
  */
 export function getObsVisibleScore(
@@ -628,23 +669,119 @@ export function computeVsMetrics(leftScore: number, rightScore: number) {
 }
 
 /**
- * Calcula el donador con mayor aporte acumulado dentro de un conjunto de regalos.
+ * Resuelve automáticamente a qué participante activa pertenece un regalo recibido de TikTok:
+ * 1) Modo foco fijado por el operador (`autoAssignTargetId`).
+ * 2) Regla de donador fijo (`donorAutoAssignRules`) creada con "Vincular todos".
+ * 3) Destinatario directo enviado por TikTok (`receiverUser` / `receiverName`).
+ * 4) Icono activador único asignado a UNA sola participante activa (por `tiktokGiftId` o nombre).
+ * 5) Coincidencia por `@donador` (auto-regalo).
+ */
+export function resolveAutoAssignParticipant(
+  state: Pick<
+    WowmediaLiveState,
+    'participants' | 'giftCatalog' | 'autoAssignTargetId' | 'donorAutoAssignRules'
+  >,
+  input: {
+    donorHandle: string
+    giftName: string
+    tiktokGiftId?: number
+    receiverUser?: string
+    receiverName?: string
+  },
+): Participant | null {
+  const active = state.participants.filter((p) => p.active)
+  if (active.length === 0) return null
+
+  if (state.autoAssignTargetId && state.autoAssignTargetId > 0) {
+    const pinned = active.find((p) => p.id === state.autoAssignTargetId)
+    if (pinned) return pinned
+  }
+
+  const donorRuleKey = input.donorHandle.trim().toLowerCase()
+  const donorRuleKeyWithAt = donorRuleKey.startsWith('@') ? donorRuleKey : `@${donorRuleKey}`
+  const mappedParticipantId =
+    state.donorAutoAssignRules?.[donorRuleKeyWithAt] ??
+    state.donorAutoAssignRules?.[donorRuleKey]
+  if (mappedParticipantId && mappedParticipantId > 0) {
+    const mapped = active.find((p) => p.id === mappedParticipantId)
+    if (mapped) return mapped
+  }
+
+  const normKey = (raw: string) =>
+    raw
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/^@+/, '')
+      .trim()
+
+  const recvUserKey = input.receiverUser ? normKey(input.receiverUser) : ''
+  const recvNameKey = input.receiverName ? normKey(input.receiverName) : ''
+  if (recvUserKey || recvNameKey) {
+    const byReceiver =
+      (recvUserKey ? active.find((p) => normKey(p.user) === recvUserKey) : undefined) ??
+      (recvNameKey ? active.find((p) => normKey(p.name) === recvNameKey) : undefined)
+    if (byReceiver) return byReceiver
+  }
+
+  const giftKey = normKey(input.giftName)
+  const matchedCatalog =
+    (input.tiktokGiftId
+      ? (state.giftCatalog.find(
+          (g) => g.tiktokGiftId === input.tiktokGiftId && !/\b[x×]\s*\d+\b/i.test(g.name),
+        ) ?? state.giftCatalog.find((g) => g.tiktokGiftId === input.tiktokGiftId))
+      : undefined) ??
+    (giftKey ? state.giftCatalog.find((g) => normKey(g.name) === giftKey) : undefined)
+
+  const iconCandidates = active.filter((p) => {
+    const pGiftKey = normKey(p.gift)
+    if (!pGiftKey) return false
+    if (giftKey && pGiftKey === giftKey) return true
+    if (matchedCatalog && pGiftKey === normKey(matchedCatalog.name)) return true
+    if (input.tiktokGiftId) {
+      const pCatalog = state.giftCatalog.find((g) => normKey(g.name) === pGiftKey)
+      if (pCatalog?.tiktokGiftId === input.tiktokGiftId) return true
+    }
+    return false
+  })
+  if (iconCandidates.length === 1) {
+    return iconCandidates[0]
+  }
+
+  const donorKey = normKey(input.donorHandle)
+  if (donorKey) {
+    const byDonor = active.find((p) => normKey(p.user) === donorKey)
+    if (byDonor) return byDonor
+  }
+
+  return null
+}
+
+/**
+ * Calcula el donador con mayor aporte acumulado dentro de un conjunto de regalos,
+ * agrupando por @usuario único pero mostrando el nombre de cuenta (`donorName`).
  */
 function findTopDonor(events: GiftEvent[]): { donor: string; points: number } | null {
   if (events.length === 0) return null
-  const totals = new Map<string, number>()
+  const totals = new Map<string, { displayName: string; points: number }>()
   for (const ev of events) {
-    totals.set(ev.donor, (totals.get(ev.donor) ?? 0) + ev.points)
+    const key = ev.donor.trim().toLowerCase()
+    const displayName = ev.donorName?.trim() || ev.donor
+    const prev = totals.get(key)
+    totals.set(key, {
+      displayName: ev.donorName?.trim() || prev?.displayName || displayName,
+      points: (prev?.points ?? 0) + ev.points,
+    })
   }
-  let topDonor = events[0].donor
+  let topDisplayName = events[0].donorName?.trim() || events[0].donor
   let topPoints = 0
-  for (const [donor, points] of totals.entries()) {
-    if (points > topPoints) {
-      topDonor = donor
-      topPoints = points
+  for (const entry of totals.values()) {
+    if (entry.points > topPoints) {
+      topDisplayName = entry.displayName
+      topPoints = entry.points
     }
   }
-  return { donor: topDonor, points: topPoints }
+  return { donor: topDisplayName, points: topPoints }
 }
 
 /**
