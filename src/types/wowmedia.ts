@@ -3,7 +3,7 @@
  * reportes y administración de WOWMEDIA LIVE.
  */
 
-export type Tab = 'En vivo' | 'Configuración' | 'Widgets OBS' | 'Reportes' | 'Usuario'
+export type Tab = 'En vivo' | 'Configuración' | 'Widgets OBS' | 'Extras' | 'Reportes' | 'Usuario'
 
 export type Role = 'administrador' | 'operador'
 
@@ -24,6 +24,11 @@ export type Participant = {
   gift: string
   score: number
   active: boolean
+  /**
+   * Eliminada en Metas del programa final: se oculta de la tabla y overlay de Activaciones,
+   * pero NO se da de baja (`active` sigue true) y conserva todos sus puntos para el conteo final.
+   */
+  eliminatedFromGoals?: boolean
   wins: number
   teamId: TeamId
   potatoStatus: PotatoStatus
@@ -54,6 +59,15 @@ export type TikTokRemoteGift = {
   isAnimated?: boolean
 }
 
+export type GiftActivationSource =
+  | 'auto_focus'
+  | 'donor_rule'
+  | 'trigger_icon'
+  | 'receiver'
+  | 'icon_activation'
+  | 'self_donor'
+  | 'metas_all_gifts'
+
 export type GiftEvent = {
   id: number
   donor: string
@@ -69,6 +83,10 @@ export type GiftEvent = {
   tiktokGiftId?: number
   receiverUser?: string
   receiverName?: string
+  /** Indica si este regalo fue el icono activador de la participante. */
+  isTriggerIcon?: boolean
+  /** Origen de la asignación automática cuando aplicó una regla. */
+  activationSource?: GiftActivationSource
 }
 
 export type EventTimerState = {
@@ -76,6 +94,8 @@ export type EventTimerState = {
   remainingSeconds: number
   status: TimerStatus
   round: number
+  /** Timestamp absoluto (ms) de finalización cuando el reloj está en 'running' para evitar saltos. */
+  endsAt?: number
 }
 
 export type EventMechanicsState = {
@@ -218,12 +238,117 @@ export type CompetitionEventName = Exclude<EventName, 'Activaciones'>
 
 export type EventScoresMap = Partial<Record<CompetitionEventName, Record<number, number>>>
 
+export type ExtraNoteItem = {
+  id: string
+  text: string
+  done: boolean
+}
+
+export type ExtraOverlayKind = 'ruleta' | 'tap-taps' | 'cronometro' | 'sorteo' | 'encuesta'
+
+export type PollOptionState = {
+  id: string
+  label: string
+  keyword: string
+  votes: number
+  color: string
+}
+
+export type PollVoteEntry = {
+  username: string
+  displayName: string
+  optionId: string
+  optionLabel: string
+  at: string
+}
+
+export type LivePollState = {
+  status: 'idle' | 'running' | 'finished'
+  question: string
+  durationSeconds: number
+  remainingSeconds: number
+  endsAt?: number
+  startedAt?: number
+  allowVoteChange: boolean
+  options: PollOptionState[]
+  totalVotes: number
+  recentVotes: PollVoteEntry[]
+}
+
+export type RouletteStyleId =
+  | 'classic'
+  | 'neon'
+  | 'gold'
+  | 'candy'
+  | 'fire'
+  | 'ocean'
+  | 'tiktok'
+  | 'minimal'
+
+export type RouletteMode = 'participantes' | 'retos' | 'personalizada'
+
+export type CustomRoulette = {
+  id: string
+  name: string
+  mode: RouletteMode
+  styleId: RouletteStyleId
+  items: string[]
+  removeWinner: boolean
+  history: string[]
+  spinId?: number
+  spinStartAt?: number
+  startAngle?: number
+  targetAngle?: number
+  spinItems?: string[]
+  winner?: string | null
+  spinDurationMs?: number
+  showTitleOnLive?: boolean
+}
+
+export type ExtrasState = {
+  rouletteMode: RouletteMode
+  rouletteItems: string[]
+  rouletteRemoveWinner: boolean
+  rouletteHistory: string[]
+  rouletteSpinId?: number
+  rouletteSpinStartAt?: number
+  rouletteStartAngle?: number
+  rouletteTargetAngle?: number
+  rouletteSpinItems?: string[]
+  rouletteWinner?: string | null
+  /** Lista de cuadros de ruletas personalizadas independientes */
+  roulettes?: CustomRoulette[]
+  /** Ruleta activa mostrada en el editor principal y en /obs/ruleta-e41a (si no se especifica ?r=<id>) */
+  activeRouletteId?: string
+  tapTapTarget: number
+  tapTapManualOffset: number
+  tapTapReward: string
+  /** Fuente de conteo de la barra: likes de esta sesión o total acumulado de la sala TikTok */
+  tapTapSource?: 'session' | 'room_total'
+  /** Mostrar Top 3 de usuarios con más tap-taps en el overlay en vivo */
+  tapTapShowTopUsers?: boolean
+  expressDuration?: number
+  expressRemaining?: number
+  expressStatus?: 'idle' | 'running' | 'paused' | 'done'
+  expressEndsAt?: number
+  raffleWinnerId?: number | null
+  diceValue?: number
+  coinSide?: 'Cara' | 'Sello'
+  lastQuickAction?: 'raffle' | 'dice' | 'coin' | null
+  lastQuickActionAt?: number
+  quickNotes: ExtraNoteItem[]
+}
+
 export type WowmediaLiveState = {
   version: number
   updatedAt: string
   room: string
   rooms?: RoomInfo[]
   connected: boolean
+  /**
+   * Pausa la recolección de puntajes sin desconectar la cuenta del LIVE de TikTok ni reiniciar datos.
+   */
+  collectionPaused?: boolean
   sessionSeconds: number
   totalEventsCount: number
   activeEvent: EventName
@@ -231,6 +356,11 @@ export type WowmediaLiveState = {
   participants: Participant[]
   autoAssignTargetId?: number | null
   donorAutoAssignRules?: Record<string, number>
+  /**
+   * Activaciones temporales por ronda creadas cuando un donador envía el icono activador
+   * de una participante (`@donador -> participantId`). Se limpian al reiniciar la ronda.
+   */
+  donorIconActivations?: Record<string, number>
   eventScores?: EventScoresMap
   giftCatalog: GiftCatalogItem[]
   giftEvents: GiftEvent[]
@@ -245,6 +375,7 @@ export type WowmediaLiveState = {
   rankingCode: string
   sessions: SessionReportRecord[]
   collectionHistory: CollectionHistoryEntry[]
+  extras?: ExtrasState
 }
 
 export type DashboardUser = {

@@ -1,11 +1,14 @@
 import type {
   CollectionHistoryEntry,
   CompetitionEventName,
+  CustomRoulette,
   EventConfigItem,
   EventMechanicsState,
   EventName,
   EventScoresMap,
   EventTimerState,
+  ExtraOverlayKind,
+  ExtrasState,
   GiftCatalogItem,
   GiftEvent,
   ObsWidgetConfig,
@@ -39,6 +42,18 @@ export const OBS_SLUGS: Record<EventName, string> = {
 export const SLUG_TO_EVENT: Record<string, EventName> = Object.fromEntries(
   Object.entries(OBS_SLUGS).map(([event, slug]) => [slug, event as EventName]),
 ) as Record<string, EventName>
+
+export const EXTRA_OBS_SLUGS: Record<ExtraOverlayKind, string> = {
+  ruleta: 'ruleta-e41a',
+  'tap-taps': 'tap-taps-c82b',
+  cronometro: 'cronometro-d73c',
+  sorteo: 'sorteo-f94d',
+  encuesta: 'encuesta-p52e',
+}
+
+export const SLUG_TO_EXTRA: Record<string, ExtraOverlayKind> = Object.fromEntries(
+  Object.entries(EXTRA_OBS_SLUGS).map(([kind, slug]) => [slug, kind as ExtraOverlayKind]),
+) as Record<string, ExtraOverlayKind>
 
 export const TIKTOK_ROOMS = [
   '@sweetdance_wow',
@@ -430,11 +445,13 @@ export function createInitialLiveState(): WowmediaLiveState {
     room: '@sweetdance_wow',
     rooms: createInitialRooms(participants),
     connected: false,
+    collectionPaused: false,
     sessionSeconds: 0,
     totalEventsCount: 0,
     activeEvent: 'Activaciones',
     selectedEvent: 'Activaciones',
     participants,
+    donorIconActivations: {},
     eventScores: {},
     giftCatalog: INITIAL_GIFT_CATALOG,
     giftEvents: INITIAL_GIFT_EVENTS,
@@ -468,6 +485,134 @@ export function createInitialLiveState(): WowmediaLiveState {
     rankingCode: 'WOW-2478',
     sessions: INITIAL_SESSIONS,
     collectionHistory: [],
+    extras: createInitialExtrasState(),
+  }
+}
+
+export const DEFAULT_ROULETTE_CHALLENGES = [
+  'Baile rápido 30s',
+  'Saludo especial',
+  'Doble puntos x2 (1 min)',
+  'Cantar coro 15s',
+  'Pose foto ganadora',
+  'Reto sorpresa del chat',
+  'Giro extra',
+  'Invitar a un VS',
+]
+
+export const DEFAULT_ROULETTE_PRIZES = [
+  'Corona VIP 5 min',
+  'Elige la canción',
+  'Saludo con mención',
+  'Doble puntos x2',
+  'Foto especial',
+  'Seguir de vuelta',
+]
+
+export const DEFAULT_ROULETTE_PUNISHMENTS = [
+  'Sentadillas x10',
+  'Sin reír 30s',
+  'Voz grave 1 min',
+  'Coreografía improvisada',
+  'Reto de miradas',
+  'Imitar un emoji',
+]
+
+/**
+ * Crea el set inicial de cuadros de ruletas personalizadas para el apartado Extras.
+ */
+export function createInitialRoulettes(): CustomRoulette[] {
+  return [
+    {
+      id: 'ruleta-retos',
+      name: 'Retos del Live',
+      mode: 'retos',
+      styleId: 'classic',
+      items: [...DEFAULT_ROULETTE_CHALLENGES],
+      removeWinner: false,
+      history: [],
+      spinId: 0,
+      spinStartAt: 0,
+      startAngle: 0,
+      targetAngle: 0,
+      spinItems: [],
+      winner: null,
+      spinDurationMs: 3800,
+      showTitleOnLive: true,
+    },
+    {
+      id: 'ruleta-premios',
+      name: 'Premios Sorpresa',
+      mode: 'personalizada',
+      styleId: 'gold',
+      items: [...DEFAULT_ROULETTE_PRIZES],
+      removeWinner: false,
+      history: [],
+      spinId: 0,
+      spinStartAt: 0,
+      startAngle: 0,
+      targetAngle: 0,
+      spinItems: [],
+      winner: null,
+      spinDurationMs: 3800,
+      showTitleOnLive: true,
+    },
+    {
+      id: 'ruleta-participantes',
+      name: 'Participantes Activas',
+      mode: 'participantes',
+      styleId: 'tiktok',
+      items: [],
+      removeWinner: false,
+      history: [],
+      spinId: 0,
+      spinStartAt: 0,
+      startAngle: 0,
+      targetAngle: 0,
+      spinItems: [],
+      winner: null,
+      spinDurationMs: 3800,
+      showTitleOnLive: true,
+    },
+  ]
+}
+
+/**
+ * Valores predeterminados del apartado Extras (ruletas personalizadas, tap-taps y notas rápidas).
+ */
+export function createInitialExtrasState(): ExtrasState {
+  const roulettes = createInitialRoulettes()
+  return {
+    rouletteMode: 'retos',
+    rouletteItems: [...DEFAULT_ROULETTE_CHALLENGES],
+    rouletteRemoveWinner: false,
+    rouletteHistory: [],
+    rouletteSpinId: 0,
+    rouletteSpinStartAt: 0,
+    rouletteStartAngle: 0,
+    rouletteTargetAngle: 0,
+    rouletteSpinItems: [],
+    rouletteWinner: null,
+    roulettes,
+    activeRouletteId: roulettes[0].id,
+    tapTapTarget: 10000,
+    tapTapManualOffset: 0,
+    tapTapReward: 'Reto sorpresa en vivo',
+    tapTapSource: 'session',
+    tapTapShowTopUsers: true,
+    expressDuration: 60,
+    expressRemaining: 60,
+    expressStatus: 'idle',
+    expressEndsAt: undefined,
+    raffleWinnerId: null,
+    diceValue: 6,
+    coinSide: 'Cara',
+    lastQuickAction: null,
+    lastQuickActionAt: 0,
+    quickNotes: [
+      { id: 'note-1', text: 'Meta de 10k Tap-Taps para baile grupal', done: false },
+      { id: 'note-2', text: 'Recordar seguir y compartir el LIVE', done: false },
+    ],
   }
 }
 
@@ -669,18 +814,309 @@ export function computeVsMetrics(leftScore: number, rightScore: number) {
 }
 
 /**
- * Resuelve automáticamente a qué participante activa pertenece un regalo recibido de TikTok:
- * 1) Modo foco fijado por el operador (`autoAssignTargetId`).
- * 2) Regla de donador fijo (`donorAutoAssignRules`) creada con "Vincular todos".
- * 3) Destinatario directo enviado por TikTok (`receiverUser` / `receiverName`).
- * 4) Icono activador único asignado a UNA sola participante activa (por `tiktokGiftId` o nombre).
- * 5) Coincidencia por `@donador` (auto-regalo).
+ * Normaliza un @usuario donador para usarlo como clave estable en reglas y activaciones.
+ */
+export function normalizeDonorHandleKey(donorHandle: string): string {
+  const cleaned = donorHandle.trim().toLowerCase().replace(/^@+/, '')
+  return cleaned ? `@${cleaned}` : ''
+}
+
+function normalizeMatchKey(raw: string): string {
+  return raw
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/^@+/, '')
+    .trim()
+}
+
+/**
+ * Busca si un regalo coincide con el icono activador único asignado a una participante activa.
+ * En VS y Multi PK, si varias reservas comparten el mismo icono pero solo una compite en la
+ * dinámica actual, prioriza a la competidora en juego.
+ */
+export function findParticipantByTriggerIcon(
+  state: Pick<
+    WowmediaLiveState,
+    'participants' | 'giftCatalog' | 'activeEvent' | 'vs' | 'multiPk'
+  >,
+  input: {
+    giftName: string
+    tiktokGiftId?: number
+  },
+): Participant | null {
+  const active = state.participants.filter((p) => p.active)
+  if (active.length === 0) return null
+
+  const giftKey = normalizeMatchKey(input.giftName)
+  const matchedCatalog =
+    (input.tiktokGiftId
+      ? (state.giftCatalog.find(
+          (g) => g.tiktokGiftId === input.tiktokGiftId && !/\b[x×]\s*\d+\b/i.test(g.name),
+        ) ?? state.giftCatalog.find((g) => g.tiktokGiftId === input.tiktokGiftId))
+      : undefined) ??
+    (giftKey ? state.giftCatalog.find((g) => normalizeMatchKey(g.name) === giftKey) : undefined)
+
+  const iconCandidates = active.filter((p) => {
+    const pGiftKey = normalizeMatchKey(p.gift)
+    if (!pGiftKey) return false
+    if (giftKey && pGiftKey === giftKey) return true
+    if (matchedCatalog && pGiftKey === normalizeMatchKey(matchedCatalog.name)) return true
+    if (input.tiktokGiftId) {
+      const pCatalog = state.giftCatalog.find((g) => normalizeMatchKey(g.name) === pGiftKey)
+      if (pCatalog?.tiktokGiftId === input.tiktokGiftId) return true
+    }
+    return false
+  })
+
+  if (iconCandidates.length === 1) {
+    return iconCandidates[0]
+  }
+
+  if (iconCandidates.length > 1) {
+    let competingIds: Set<number> | null = null
+    if (state.activeEvent === 'VS' && state.vs) {
+      competingIds = new Set(
+        [state.vs.leftParticipantId, state.vs.rightParticipantId].filter((id) => id > 0),
+      )
+    } else if (state.activeEvent === 'Multi PK' && state.multiPk) {
+      const assigned = resolveMultiPkParticipants({
+        participants: active,
+        multiPk: state.multiPk,
+      }).assigned
+      competingIds = new Set(assigned.map((p) => p.id))
+    }
+
+    if (competingIds && competingIds.size > 0) {
+      const competingCandidates = iconCandidates.filter((p) => competingIds.has(p.id))
+      if (competingCandidates.length === 1) {
+        return competingCandidates[0]
+      }
+    }
+  }
+
+  return null
+}
+
+/**
+ * Indica si un regalo específico corresponde al icono activador configurado para esa participante.
+ */
+export function isGiftTriggerIconForParticipant(
+  participant: Participant,
+  giftCatalog: WowmediaLiveState['giftCatalog'],
+  input: {
+    giftName: string
+    tiktokGiftId?: number
+  },
+): boolean {
+  const pGiftKey = normalizeMatchKey(participant.gift)
+  if (!pGiftKey) return false
+  const giftKey = normalizeMatchKey(input.giftName)
+  if (giftKey && pGiftKey === giftKey) return true
+
+  const matchedCatalog =
+    (input.tiktokGiftId
+      ? (giftCatalog.find(
+          (g) => g.tiktokGiftId === input.tiktokGiftId && !/\b[x×]\s*\d+\b/i.test(g.name),
+        ) ?? giftCatalog.find((g) => g.tiktokGiftId === input.tiktokGiftId))
+      : undefined) ??
+    (giftKey ? giftCatalog.find((g) => normalizeMatchKey(g.name) === giftKey) : undefined)
+
+  if (matchedCatalog && pGiftKey === normalizeMatchKey(matchedCatalog.name)) return true
+  if (input.tiktokGiftId) {
+    const pCatalog = giftCatalog.find((g) => normalizeMatchKey(g.name) === pGiftKey)
+    if (pCatalog?.tiktokGiftId === input.tiktokGiftId) return true
+  }
+  return false
+}
+
+/**
+ * Cuenta cuántos donadores distintos tienen activada a cada participante activa mediante su icono.
+ */
+export function countDonorIconActivationsByParticipant(
+  activations: Record<string, number> | undefined,
+  activeParticipants: Participant[],
+): Record<number, number> {
+  const counts: Record<number, number> = {}
+  if (!activations) return counts
+  const activeIds = new Set(activeParticipants.filter((p) => p.active).map((p) => p.id))
+  for (const participantId of Object.values(activations)) {
+    if (activeIds.has(participantId)) {
+      counts[participantId] = (counts[participantId] ?? 0) + 1
+    }
+  }
+  return counts
+}
+
+export type GiftRoutingResult = {
+  participant: Participant | null
+  reason: GiftEvent['activationSource'] | null
+  /** true cuando el regalo recibido coincide con el icono activador y debe activar/cambiar al donador. */
+  triggeredIcon: boolean
+}
+
+/**
+ * Devuelve los segundos restantes reales usando `endsAt` cuando el temporizador está corriendo,
+ * evitando saltos hacia atrás o desfases entre el panel y OBS/TikTok Studio.
+ */
+export function getLiveRemainingSeconds(timer: EventTimerState, nowMs = Date.now()): number {
+  if (timer.status === 'running' && typeof timer.endsAt === 'number' && Number.isFinite(timer.endsAt)) {
+    return Math.max(0, Math.ceil((timer.endsAt - nowMs) / 1000))
+  }
+  return Math.max(0, Math.round(Number.isFinite(timer.remainingSeconds) ? timer.remainingSeconds : 0))
+}
+
+/**
+ * Indica si la dinámica Metas está activa y con recolección habilitada.
+ * Antes de iniciar ('idle') o en pausa no suma; una vez iniciada ('running'),
+ * sigue recaudando incluso tras acabar el tiempo ('finished') hasta cambiar de participante o reiniciar.
+ */
+export function isMetasCollecting(
+  state: Partial<Pick<WowmediaLiveState, 'activeEvent' | 'timers' | 'collectionPaused'>>,
+): boolean {
+  if (state.activeEvent !== 'Metas') return false
+  if (state.collectionPaused) return false
+  const status = state.timers?.Metas?.status
+  return status === 'running' || status === 'finished'
+}
+
+/**
+ * Resuelve automáticamente a qué participante activa pertenece un regalo recibido:
+ * - En `Metas`: mientras la meta está corriendo, TODOS los regalos se acumulan en la
+ *   representante activa sin mirar icono activador ni reglas previas. Si la meta no ha
+ *   iniciado o está pausada/finalizada, no asigna puntos.
+ * - En las demás dinámicas (`Activaciones`, `VS`, `Multi PK`, `Equipos`, `Papa Quemada`):
+ *   1) Modo foco fijado por el operador (`autoAssignTargetId`).
+ *   2) Regla de donador fijo (`donorAutoAssignRules`) creada con "Vincular todos".
+ *   3) Icono activador único enviado por el donador (activa/cambia su vinculación para regalos grandes).
+ *   4) Destinatario directo enviado por TikTok (`receiverUser` / `receiverName`).
+ *   5) Activación vigente por icono (`donorIconActivations`) de este donador en la ronda actual.
+ *   6) Coincidencia por `@donador` (auto-regalo).
+ */
+export function resolveGiftRouting(
+  state: Pick<
+    WowmediaLiveState,
+    | 'participants'
+    | 'giftCatalog'
+    | 'autoAssignTargetId'
+    | 'donorAutoAssignRules'
+    | 'donorIconActivations'
+  > &
+    Partial<Pick<WowmediaLiveState, 'activeEvent' | 'vs' | 'multiPk' | 'goals' | 'timers' | 'collectionPaused'>>,
+  input: {
+    donorHandle: string
+    giftName: string
+    tiktokGiftId?: number
+    receiverUser?: string
+    receiverName?: string
+  },
+): GiftRoutingResult {
+  const active = state.participants.filter((p) => p.active)
+  if (active.length === 0) {
+    return { participant: null, reason: null, triggeredIcon: false }
+  }
+
+  // Regla exclusiva de Metas: solo recolecta mientras está en 'running' y TODOS los regalos
+  // van directo a la representante en turno, ignorando por completo el icono activador.
+  if (state.activeEvent === 'Metas') {
+    if (!isMetasCollecting(state)) {
+      return { participant: null, reason: null, triggeredIcon: false }
+    }
+    const rep =
+      (state.goals?.representativeId
+        ? active.find((p) => p.id === state.goals?.representativeId)
+        : undefined) ?? active[0]
+    return { participant: rep ?? null, reason: rep ? 'metas_all_gifts' : null, triggeredIcon: false }
+  }
+
+  if (state.autoAssignTargetId && state.autoAssignTargetId > 0) {
+    const pinned = active.find((p) => p.id === state.autoAssignTargetId)
+    if (pinned) {
+      return {
+        participant: pinned,
+        reason: 'auto_focus',
+        triggeredIcon: isGiftTriggerIconForParticipant(pinned, state.giftCatalog, input),
+      }
+    }
+  }
+
+  const donorRuleKey = input.donorHandle.trim().toLowerCase()
+  const donorRuleKeyWithAt = normalizeDonorHandleKey(input.donorHandle)
+  const mappedParticipantId =
+    (donorRuleKeyWithAt ? state.donorAutoAssignRules?.[donorRuleKeyWithAt] : undefined) ??
+    state.donorAutoAssignRules?.[donorRuleKey]
+  if (mappedParticipantId && mappedParticipantId > 0) {
+    const mapped = active.find((p) => p.id === mappedParticipantId)
+    if (mapped) {
+      return {
+        participant: mapped,
+        reason: 'donor_rule',
+        triggeredIcon: isGiftTriggerIconForParticipant(mapped, state.giftCatalog, input),
+      }
+    }
+  }
+
+  // Evaluar primero el icono activador antes que la activación previa, para permitir cambiar de chica
+  const triggerMatch = findParticipantByTriggerIcon(
+    {
+      participants: state.participants,
+      giftCatalog: state.giftCatalog,
+      activeEvent: state.activeEvent ?? 'Activaciones',
+      vs: state.vs ?? { leftParticipantId: 0, rightParticipantId: 0, revanchasCount: 0 },
+      multiPk: state.multiPk,
+    },
+    { giftName: input.giftName, tiktokGiftId: input.tiktokGiftId },
+  )
+  if (triggerMatch) {
+    return { participant: triggerMatch, reason: 'trigger_icon', triggeredIcon: true }
+  }
+
+  const recvUserKey = input.receiverUser ? normalizeMatchKey(input.receiverUser) : ''
+  const recvNameKey = input.receiverName ? normalizeMatchKey(input.receiverName) : ''
+  if (recvUserKey || recvNameKey) {
+    const byReceiver =
+      (recvUserKey ? active.find((p) => normalizeMatchKey(p.user) === recvUserKey) : undefined) ??
+      (recvNameKey ? active.find((p) => normalizeMatchKey(p.name) === recvNameKey) : undefined)
+    if (byReceiver) {
+      return { participant: byReceiver, reason: 'receiver', triggeredIcon: false }
+    }
+  }
+
+  // Si el donador ya envió el icono activador antes en esta ronda, acreditar regalos más grandes a ella
+  const activatedParticipantId =
+    (donorRuleKeyWithAt ? state.donorIconActivations?.[donorRuleKeyWithAt] : undefined) ??
+    state.donorIconActivations?.[donorRuleKey]
+  if (activatedParticipantId && activatedParticipantId > 0) {
+    const activated = active.find((p) => p.id === activatedParticipantId)
+    if (activated) {
+      return { participant: activated, reason: 'icon_activation', triggeredIcon: false }
+    }
+  }
+
+  const donorKey = normalizeMatchKey(input.donorHandle)
+  if (donorKey) {
+    const byDonor = active.find((p) => normalizeMatchKey(p.user) === donorKey)
+    if (byDonor) {
+      return { participant: byDonor, reason: 'self_donor', triggeredIcon: false }
+    }
+  }
+
+  return { participant: null, reason: null, triggeredIcon: false }
+}
+
+/**
+ * Wrapper de compatibilidad que retorna únicamente la participante resuelta por `resolveGiftRouting`.
  */
 export function resolveAutoAssignParticipant(
   state: Pick<
     WowmediaLiveState,
-    'participants' | 'giftCatalog' | 'autoAssignTargetId' | 'donorAutoAssignRules'
-  >,
+    | 'participants'
+    | 'giftCatalog'
+    | 'autoAssignTargetId'
+    | 'donorAutoAssignRules'
+    | 'donorIconActivations'
+  > &
+    Partial<Pick<WowmediaLiveState, 'activeEvent' | 'vs' | 'multiPk' | 'goals' | 'timers' | 'collectionPaused'>>,
   input: {
     donorHandle: string
     giftName: string
@@ -689,72 +1125,7 @@ export function resolveAutoAssignParticipant(
     receiverName?: string
   },
 ): Participant | null {
-  const active = state.participants.filter((p) => p.active)
-  if (active.length === 0) return null
-
-  if (state.autoAssignTargetId && state.autoAssignTargetId > 0) {
-    const pinned = active.find((p) => p.id === state.autoAssignTargetId)
-    if (pinned) return pinned
-  }
-
-  const donorRuleKey = input.donorHandle.trim().toLowerCase()
-  const donorRuleKeyWithAt = donorRuleKey.startsWith('@') ? donorRuleKey : `@${donorRuleKey}`
-  const mappedParticipantId =
-    state.donorAutoAssignRules?.[donorRuleKeyWithAt] ??
-    state.donorAutoAssignRules?.[donorRuleKey]
-  if (mappedParticipantId && mappedParticipantId > 0) {
-    const mapped = active.find((p) => p.id === mappedParticipantId)
-    if (mapped) return mapped
-  }
-
-  const normKey = (raw: string) =>
-    raw
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/^@+/, '')
-      .trim()
-
-  const recvUserKey = input.receiverUser ? normKey(input.receiverUser) : ''
-  const recvNameKey = input.receiverName ? normKey(input.receiverName) : ''
-  if (recvUserKey || recvNameKey) {
-    const byReceiver =
-      (recvUserKey ? active.find((p) => normKey(p.user) === recvUserKey) : undefined) ??
-      (recvNameKey ? active.find((p) => normKey(p.name) === recvNameKey) : undefined)
-    if (byReceiver) return byReceiver
-  }
-
-  const giftKey = normKey(input.giftName)
-  const matchedCatalog =
-    (input.tiktokGiftId
-      ? (state.giftCatalog.find(
-          (g) => g.tiktokGiftId === input.tiktokGiftId && !/\b[x×]\s*\d+\b/i.test(g.name),
-        ) ?? state.giftCatalog.find((g) => g.tiktokGiftId === input.tiktokGiftId))
-      : undefined) ??
-    (giftKey ? state.giftCatalog.find((g) => normKey(g.name) === giftKey) : undefined)
-
-  const iconCandidates = active.filter((p) => {
-    const pGiftKey = normKey(p.gift)
-    if (!pGiftKey) return false
-    if (giftKey && pGiftKey === giftKey) return true
-    if (matchedCatalog && pGiftKey === normKey(matchedCatalog.name)) return true
-    if (input.tiktokGiftId) {
-      const pCatalog = state.giftCatalog.find((g) => normKey(g.name) === pGiftKey)
-      if (pCatalog?.tiktokGiftId === input.tiktokGiftId) return true
-    }
-    return false
-  })
-  if (iconCandidates.length === 1) {
-    return iconCandidates[0]
-  }
-
-  const donorKey = normKey(input.donorHandle)
-  if (donorKey) {
-    const byDonor = active.find((p) => normKey(p.user) === donorKey)
-    if (byDonor) return byDonor
-  }
-
-  return null
+  return resolveGiftRouting(state, input).participant
 }
 
 /**
@@ -859,42 +1230,145 @@ export function computeGoalProgress(
   scenarioLevels: [number, number, number],
   scenarioLevel: 1 | 2 | 3 | 4,
 ) {
+  const safeScore = Number.isFinite(score) ? Math.max(0, score) : 0
   if (mode === 'libre') {
-    const target = Math.max(100, libreTarget)
-    const percent = Math.min(100, Math.round((score / target) * 100))
+    const safeLibre = Number.isFinite(libreTarget) ? libreTarget : 5000
+    const target = Math.max(100, safeLibre)
+    const percent = Math.min(100, Math.round((safeScore / target) * 100))
     return {
       label: `META LIBRE · ${target.toLocaleString('es-CO')} PTS`,
-      nextLabel: score >= target ? 'META COMPLETADA' : `FALTAN ${(target - score).toLocaleString('es-CO')} PTS`,
+      nextLabel:
+        safeScore >= target
+          ? 'META COMPLETADA'
+          : `FALTAN ${(target - safeScore).toLocaleString('es-CO')} PTS`,
       target,
       percent,
-      completed: score >= target,
+      completed: safeScore >= target,
+      isFevertime: false,
     }
   }
 
-  const [lv1, lv2, lv3] = scenarioLevels
+  const [rawLv1, rawLv2, rawLv3] = scenarioLevels
+  const lv1 = Math.max(100, Number.isFinite(rawLv1) ? rawLv1 : 1000)
+  const lv2 = Math.max(100, Number.isFinite(rawLv2) ? rawLv2 : 2000)
+  const lv3 = Math.max(100, Number.isFinite(rawLv3) ? rawLv3 : 5000)
   const cumulativeTargets = [lv1, lv1 + lv2, lv1 + lv2 + lv3]
-  if (scenarioLevel === 4) {
+  const safeLevel = (Math.min(4, Math.max(1, Math.round(Number(scenarioLevel) || 1))) as
+    | 1
+    | 2
+    | 3
+    | 4)
+
+  if (safeLevel === 4) {
     const maxTarget = cumulativeTargets[2]
     return {
       label: 'FEVERTIME ∞ · TIEMPO EXTRA ACTIVO',
-      nextLabel: 'MÁXIMO NIVEL ALCANZADO',
-      target: Math.max(maxTarget, score),
+      nextLabel: 'TIEMPO EXTRA ACTIVO · SIN LÍMITE',
+      target: Math.max(maxTarget, safeScore),
       percent: 100,
-      completed: true,
+      completed: false,
+      isFevertime: true,
     }
   }
 
-  const currentTarget = cumulativeTargets[scenarioLevel - 1]
-  const percent = Math.min(100, Math.round((score / Math.max(1, currentTarget)) * 100))
+  const currentTarget = cumulativeTargets[safeLevel - 1]
+  const percent = Math.min(100, Math.round((safeScore / Math.max(1, currentTarget)) * 100))
   const nextLabel =
-    scenarioLevel < 3 ? `PRÓXIMO · LV${scenarioLevel + 1}` : 'PRÓXIMO · FEVERTIME ∞'
+    safeLevel < 3 ? `PRÓXIMO · LV${safeLevel + 1}` : 'PRÓXIMO · FEVERTIME ∞'
 
   return {
-    label: `LV${scenarioLevel} · META PROGRESIVA`,
+    label: `LV${safeLevel} · META PROGRESIVA`,
     nextLabel,
     target: currentTarget,
     percent,
-    completed: score >= currentTarget,
+    completed: safeScore >= currentTarget,
+    isFevertime: false,
+  }
+}
+
+/**
+ * Avanza automáticamente el nivel en modo Metas (Escenario) cuando el representante activo
+ * alcanza los umbrales acumulados de LV1 / LV2 / LV3 y suma el tiempo extra correspondiente.
+ */
+export function advanceGoalLevelIfReached(
+  state: WowmediaLiveState,
+  nextParticipants: Participant[],
+  nextEventScores = state.eventScores,
+): {
+  state: WowmediaLiveState
+  levelsGained: number
+  extraAdded: number
+  newLevel: 1 | 2 | 3 | 4
+} {
+  const unchanged = {
+    state: { ...state, participants: nextParticipants, eventScores: nextEventScores },
+    levelsGained: 0,
+    extraAdded: 0,
+    newLevel: state.goals.scenarioLevel,
+  }
+
+  if (
+    state.activeEvent !== 'Metas' ||
+    state.goals.mode !== 'escenario' ||
+    state.goals.scenarioLevel >= 4
+  ) {
+    return unchanged
+  }
+
+  const activeList = nextParticipants.filter((p) => p.active)
+  const rep = activeList.find((p) => p.id === state.goals.representativeId) ?? activeList[0]
+  if (!rep) return unchanged
+
+  const repGoalScore = nextEventScores?.Metas?.[rep.id] ?? 0
+  const [rawLv1, rawLv2, rawLv3] = state.configs.Metas.scenarioLevels
+  const lv1 = Math.max(100, Number.isFinite(rawLv1) ? rawLv1 : 1000)
+  const lv2 = Math.max(100, Number.isFinite(rawLv2) ? rawLv2 : 2000)
+  const lv3 = Math.max(100, Number.isFinite(rawLv3) ? rawLv3 : 5000)
+  const thresholds = [lv1, lv1 + lv2, lv1 + lv2 + lv3]
+  const extraPerLevel = Math.max(0, Number(state.configs.Metas.extraTimeSeconds) || 0)
+
+  let level = state.goals.scenarioLevel
+  let levelsGained = 0
+  let extraAdded = 0
+
+  while (level <= 3 && repGoalScore >= thresholds[level - 1]) {
+    level = (level + 1) as 1 | 2 | 3 | 4
+    levelsGained += 1
+    extraAdded += extraPerLevel
+  }
+
+  if (levelsGained === 0) return unchanged
+
+  const prevTimer = state.timers.Metas
+  const nowMs = Date.now()
+  const baseRem = getLiveRemainingSeconds(prevTimer, nowMs)
+  const nextRem = baseRem + extraAdded
+  const nextEndsAt =
+    prevTimer.status === 'running'
+      ? Math.max(nowMs, prevTimer.endsAt ?? nowMs) + extraAdded * 1000
+      : undefined
+  return {
+    state: {
+      ...state,
+      participants: nextParticipants,
+      eventScores: nextEventScores,
+      goals: {
+        ...state.goals,
+        scenarioLevel: level,
+        extraTimeAddedSeconds: state.goals.extraTimeAddedSeconds + extraAdded,
+      },
+      timers: {
+        ...state.timers,
+        Metas: {
+          ...prevTimer,
+          remainingSeconds: nextRem,
+          endsAt: nextEndsAt,
+        },
+      },
+    },
+    levelsGained,
+    extraAdded,
+    newLevel: level,
   }
 }
 

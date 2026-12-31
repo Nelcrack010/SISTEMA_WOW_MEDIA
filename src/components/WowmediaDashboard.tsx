@@ -6,24 +6,31 @@ import { logoutAction } from '@/app/(frontend)/actions'
 import {
   EVENT_NAMES,
   addToEventScores,
+  advanceGoalLevelIfReached,
   appendCollectionHistory,
   buildParticipantBreakdown,
   classifyGiftCategory,
+  createInitialExtrasState,
   createInitialLiveState,
   createInitialRooms,
   formatClock,
   getGiftBundleMultiplier,
+  getLiveRemainingSeconds,
   getParticipantEventScore,
   getTeamNames,
+  isGiftTriggerIconForParticipant,
+  isMetasCollecting,
+  normalizeDonorHandleKey,
   pickUnusedActivationGift,
   resetEventScoreBoard,
-  resolveAutoAssignParticipant,
+  resolveGiftRouting,
   resolveMultiPkParticipants,
 } from '@/lib/wowmedia-defaults'
 import type {
   DashboardUser,
   EventConfigItem,
   EventName,
+  ExtrasState,
   GiftCatalogItem,
   ManagedUser,
   ObsWidgetConfig,
@@ -50,6 +57,7 @@ import {
 import { ReportsView } from './dashboard/ReportsView'
 import { UserView } from './dashboard/UserView'
 import { WidgetsView } from './dashboard/WidgetsView'
+import { ExtrasView } from './dashboard/ExtrasView'
 import { TikTokConnector } from './dashboard/TikTokConnector'
 import { Avatar, Button, Icon, normalizeGiftKey, type IconName } from './dashboard/ui'
 
@@ -57,6 +65,7 @@ const TABS: { name: Tab; icon: IconName }[] = [
   { name: 'En vivo', icon: 'live' },
   { name: 'Configuración', icon: 'settings' },
   { name: 'Widgets OBS', icon: 'monitor' },
+  { name: 'Extras', icon: 'sparkles' },
   { name: 'Reportes', icon: 'report' },
   { name: 'Usuario', icon: 'users' },
 ]
@@ -481,6 +490,7 @@ export default function WowmediaDashboard({
 
     const stateToPersist: WowmediaLiveState = {
       ...state,
+      version: Math.max(state.version ?? 0, clientVersionRef.current),
       sessionSeconds: sessionSecondsRef.current,
       rooms: syncRoomMembers(state.rooms, state.room, state.participants),
     }
@@ -498,7 +508,7 @@ export default function WowmediaDashboard({
     const coreChanged = fingerprint !== lastSavedJson.current || wasImmediate
 
     if (!coreChanged) {
-      // Guardar silenciosamente el progreso de reloj activo cada 5 segundos para OBS externo
+      // Checkpoint espaciado (endsAt ya está fijado en SQLite al iniciar el reloj)
       const activeTimer = state.timers[state.activeEvent]
       const activeMech = state.mechanics[state.activeEvent]
       const hasActiveTick = activeTimer.status === 'running' || activeMech.multiplierActive
@@ -506,7 +516,7 @@ export default function WowmediaDashboard({
         hasActiveTick &&
         !isSavingRef.current &&
         !pendingSaveRef.current &&
-        Date.now() - lastBgCheckpointRef.current >= 5000
+        Date.now() - lastBgCheckpointRef.current >= 15000
       ) {
         lastBgCheckpointRef.current = Date.now()
         void persistStateToServer(stateToPersist, true)
@@ -532,15 +542,29 @@ export default function WowmediaDashboard({
           stateRef.current.participants,
         ),
       }
+      // Evitar escrituras redundantes si no hay cambios pendientes ni diferencias reales
+      const hasPendingChanges =
+        pendingSaveRef.current || buildSyncFingerprint(snapshot) !== lastSavedJson.current
+      if (!hasPendingChanges || isSavingRef.current) return
+
       try {
+        const body = JSON.stringify({ state: snapshot })
+        const bodyBytes =
+          typeof TextEncoder !== 'undefined'
+            ? new TextEncoder().encode(body).byteLength
+            : body.length
+        // El navegador rechaza fetch(..., { keepalive: true }) si el payload supera ~64 KB
+        const canUseKeepalive = bodyBytes <= 60_000
         void fetch('/api/wowmedia/state', {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ state: snapshot }),
-          keepalive: true,
+          body,
+          keepalive: canUseKeepalive,
+        }).catch(() => {
+          // Ignorar errores de red al ocultar o cerrar la pestaña
         })
       } catch {
-        // Ignorar errores al cerrar la pestaña
+        // Ignorar errores al serializar o cerrar la pestaña
       }
     }
 
@@ -586,6 +610,23 @@ export default function WowmediaDashboard({
         skipNextPutRef.current = true
 
         setState((prev) => {
+          const extraDelta =
+            remote.goals && typeof remote.goals.extraTimeAddedSeconds === 'number'
+              ? Math.max(0, remote.goals.extraTimeAddedSeconds - prev.goals.extraTimeAddedSeconds)
+              : 0
+          const prevMetasTimer = prev.timers.Metas
+          const nowMs = Date.now()
+          const nextMetasTimer =
+            extraDelta > 0
+              ? {
+                  ...prevMetasTimer,
+                  remainingSeconds: getLiveRemainingSeconds(prevMetasTimer, nowMs) + extraDelta,
+                  endsAt:
+                    prevMetasTimer.status === 'running'
+                      ? Math.max(nowMs, prevMetasTimer.endsAt ?? nowMs) + extraDelta * 1000
+                      : prevMetasTimer.endsAt,
+                }
+              : prevMetasTimer
           const nextMerged: WowmediaLiveState = {
             ...prev,
             version: remote.version,
@@ -595,7 +636,11 @@ export default function WowmediaDashboard({
             collectionHistory: remote.collectionHistory ?? prev.collectionHistory,
             totalEventsCount: Math.max(prev.totalEventsCount, remote.totalEventsCount),
             participants: remote.participants,
+            donorIconActivations: remote.donorIconActivations ?? prev.donorIconActivations,
             eventScores: remote.eventScores ?? prev.eventScores,
+            goals: remote.goals ?? prev.goals,
+            // Nunca revertir el reloj local hacia atrás desde un snapshot guardado
+            timers: extraDelta > 0 ? { ...prev.timers, Metas: nextMetasTimer } : prev.timers,
             rooms: remote.rooms ?? prev.rooms,
             mechanics: remote.mechanics ?? prev.mechanics,
             connected: remote.connected,
@@ -717,7 +762,7 @@ export default function WowmediaDashboard({
       collectionHistory: nextHistory,
       timers: {
         ...prev.timers,
-        [event]: { ...curr, remainingSeconds: effectiveRemaining, status: 'finished' },
+        [event]: { ...curr, remainingSeconds: effectiveRemaining, status: 'finished', endsAt: undefined },
       },
       sessions: [newSession, ...prev.sessions.slice(0, 39)],
     }
@@ -726,7 +771,7 @@ export default function WowmediaDashboard({
   // Reloj de sesión (aislado del estado persistido) y temporizadores en vivo (1 segundo)
   useEffect(() => {
     const interval = window.setInterval(() => {
-      if (stateRef.current.connected) {
+      if (stateRef.current.connected && !stateRef.current.collectionPaused) {
         setSessionSeconds((prev) => prev + 1)
       }
 
@@ -758,18 +803,26 @@ export default function WowmediaDashboard({
         }
 
         if (shouldTickTimer) {
-          const nextRem = Math.max(0, activeTimer.remainingSeconds - 1)
-          if (nextRem === 0) {
+          const nowMs = Date.now()
+          const hasFixedEnd = typeof activeTimer.endsAt === 'number' && Number.isFinite(activeTimer.endsAt)
+          const nextRem = hasFixedEnd
+            ? getLiveRemainingSeconds(activeTimer, nowMs)
+            : Math.max(0, activeTimer.remainingSeconds - 1)
+          const nextEndsAt = hasFixedEnd ? activeTimer.endsAt : nowMs + nextRem * 1000
+          if (nextRem <= 0) {
             const withMech = shouldTickMult
               ? { ...prev, mechanics: { ...prev.mechanics, [activeEv]: nextMech } }
               : prev
             return finalizeCompetitionRound(withMech, activeEv, 0)
           }
+          if (nextRem === activeTimer.remainingSeconds && !shouldTickMult && hasFixedEnd) {
+            return prev
+          }
           return {
             ...prev,
             timers: {
               ...prev.timers,
-              [activeEv]: { ...activeTimer, remainingSeconds: nextRem, status: 'running' },
+              [activeEv]: { ...activeTimer, remainingSeconds: nextRem, status: 'running', endsAt: nextEndsAt },
             },
             mechanics: shouldTickMult ? { ...prev.mechanics, [activeEv]: nextMech } : prev.mechanics,
           }
@@ -791,45 +844,7 @@ export default function WowmediaDashboard({
     nextParticipants: Participant[],
     nextEventScores = prev.eventScores,
   ): WowmediaLiveState {
-    if (prev.goals.mode !== 'escenario' || prev.goals.scenarioLevel >= 4) {
-      return { ...prev, participants: nextParticipants, eventScores: nextEventScores }
-    }
-    const rep = nextParticipants.find((p) => p.id === prev.goals.representativeId) ?? nextParticipants[0]
-    if (!rep) return { ...prev, participants: nextParticipants, eventScores: nextEventScores }
-
-    const repGoalScore = nextEventScores?.Metas?.[rep.id] ?? 0
-    const [lv1, lv2, lv3] = prev.configs.Metas.scenarioLevels
-    const thresholds = [lv1, lv1 + lv2, lv1 + lv2 + lv3]
-    let level = prev.goals.scenarioLevel
-    let extraAdded = 0
-
-    while (level <= 3 && repGoalScore >= thresholds[level - 1]) {
-      level = (level + 1) as 1 | 2 | 3 | 4
-      extraAdded += prev.configs.Metas.extraTimeSeconds
-    }
-
-    if (level === prev.goals.scenarioLevel) {
-      return { ...prev, participants: nextParticipants, eventScores: nextEventScores }
-    }
-
-    const prevTimer = prev.timers.Metas
-    return {
-      ...prev,
-      participants: nextParticipants,
-      eventScores: nextEventScores,
-      goals: {
-        ...prev.goals,
-        scenarioLevel: level,
-        extraTimeAddedSeconds: prev.goals.extraTimeAddedSeconds + extraAdded,
-      },
-      timers: {
-        ...prev.timers,
-        Metas: {
-          ...prevTimer,
-          remainingSeconds: prevTimer.remainingSeconds + extraAdded,
-        },
-      },
-    }
+    return advanceGoalLevelIfReached(prev, nextParticipants, nextEventScores).state
   }
 
   function handleQuickAdjust(participantId: number, delta: number, sourceEvent?: EventName) {
@@ -894,7 +909,7 @@ export default function WowmediaDashboard({
       })
       const newSession = {
         id: `ses-${Date.now()}`,
-        dateLabel: `Hoy ${nowLabel} · Ronda ${currTimer.round}`,
+        dateLabel: `Hoy ${nowLabel} · Activaciones`,
         room: prev.room,
         mode: 'Activaciones' as const,
         durationLabel: 'Sin límite',
@@ -905,28 +920,33 @@ export default function WowmediaDashboard({
           (g) => g.participantId === 0 && g.room.toLowerCase() === prev.room.toLowerCase(),
         ).length,
         eventsCount: prev.totalEventsCount,
-        reason: `Reinicio a Ronda ${currTimer.round + 1}`,
+        reason: 'Guardado y reinicio de puntajes en Activaciones',
         participantBreakdown: breakdown,
       }
 
       const nextHistory = appendCollectionHistory(prev.collectionHistory, {
         room: prev.room,
         mode: 'Activaciones',
-        round: currTimer.round,
+        round: 1,
         kind: 'round_reset',
         participantId: activePlayers[0]?.id ?? 0,
         participantName: topWinner,
         participantUser: activePlayers[0]?.user ?? '—',
         donorOrActor: user.name || 'Operador',
-        detail: `Cierre de Ronda ${currTimer.round} (${totalDiamonds.toLocaleString('es-CO')} pts) e inicio de Ronda ${currTimer.round + 1}`,
+        detail: `Guardado y reinicio de puntajes en Activaciones (${totalDiamonds.toLocaleString('es-CO')} pts)`,
         pointsDelta: 0,
         resultingScore: totalDiamonds,
       })
 
-      const resetParticipants = prev.participants.map((p) => ({ ...p, score: 0 }))
+      const resetParticipants = prev.participants.map((p) => ({
+        ...p,
+        score: 0,
+        eliminatedFromGoals: false,
+      }))
       return {
         ...prev,
         participants: resetParticipants,
+        donorIconActivations: {},
         rooms: syncRoomMembers(prev.rooms, prev.room, resetParticipants),
         collectionHistory: nextHistory,
         timers: {
@@ -935,7 +955,7 @@ export default function WowmediaDashboard({
             ...currTimer,
             remainingSeconds: prev.configs.Activaciones.durationSeconds,
             status: 'idle',
-            round: currTimer.round + 1,
+            round: 1,
           },
         },
         mechanics: {
@@ -1334,44 +1354,75 @@ export default function WowmediaDashboard({
 
   function handleAutoAssignRoomGifts() {
     const snap = stateRef.current
-    const previewMatchedCount = snap.giftEvents.filter((e) => {
-      if (e.participantId !== 0) return false
-      if (e.room && e.room.toLowerCase() !== snap.room.toLowerCase()) return false
-      return Boolean(
-        resolveAutoAssignParticipant(snap, {
+    // Evaluar en orden cronológico para que un icono activador habilite los regalos más grandes posteriores
+    const previewActivations: Record<string, number> = { ...(snap.donorIconActivations ?? {}) }
+    let previewMatchedCount = 0
+    for (let i = snap.giftEvents.length - 1; i >= 0; i -= 1) {
+      const e = snap.giftEvents[i]
+      if (e.participantId !== 0) continue
+      if (e.room && e.room.toLowerCase() !== snap.room.toLowerCase()) continue
+      const routing = resolveGiftRouting(
+        { ...snap, donorIconActivations: previewActivations },
+        {
           donorHandle: e.donor,
           giftName: e.gift,
           tiktokGiftId: e.tiktokGiftId,
           receiverUser: e.receiverUser,
           receiverName: e.receiverName,
-        }),
+        },
       )
-    }).length
+      if (!routing.participant) continue
+      previewMatchedCount += 1
+      if (routing.triggeredIcon) {
+        const donorKey = normalizeDonorHandleKey(e.donor)
+        if (donorKey) previewActivations[donorKey] = routing.participant.id
+      }
+    }
 
     if (previewMatchedCount === 0) {
-      showToast('Ningún regalo pendiente coincide con destinatario, icono único, @usuario ni modo foco.')
+      showToast('Ningún regalo pendiente coincide con destinatario, icono activador, @usuario ni modo foco.')
       return
     }
 
     forceImmediateSaveRef.current = true
     setState((prev) => {
       const bonusById = new Map<number, number>()
-      const matchedItems: Array<{ donor: string; gift: string; points: number; matchId: number; matchName: string; matchUser: string }> = []
+      const workingActivations: Record<string, number> = { ...(prev.donorIconActivations ?? {}) }
+      const matchedItems: Array<{
+        donor: string
+        gift: string
+        points: number
+        matchId: number
+        matchName: string
+        matchUser: string
+        triggeredIcon: boolean
+        reason: string | null
+      }> = []
       let matchedCount = 0
 
-      const nextEvents = prev.giftEvents.map((e) => {
-        if (e.participantId !== 0) return e
-        if (e.room && e.room.toLowerCase() !== prev.room.toLowerCase()) return e
-        const match = resolveAutoAssignParticipant(prev, {
-          donorHandle: e.donor,
-          giftName: e.gift,
-          tiktokGiftId: e.tiktokGiftId,
-          receiverUser: e.receiverUser,
-          receiverName: e.receiverName,
-        })
-        if (!match) return e
+      const nextEvents = [...prev.giftEvents]
+      for (let i = nextEvents.length - 1; i >= 0; i -= 1) {
+        const e = nextEvents[i]
+        if (e.participantId !== 0) continue
+        if (e.room && e.room.toLowerCase() !== prev.room.toLowerCase()) continue
+        const routing = resolveGiftRouting(
+          { ...prev, donorIconActivations: workingActivations },
+          {
+            donorHandle: e.donor,
+            giftName: e.gift,
+            tiktokGiftId: e.tiktokGiftId,
+            receiverUser: e.receiverUser,
+            receiverName: e.receiverName,
+          },
+        )
+        const match = routing.participant
+        if (!match) continue
 
         matchedCount += 1
+        if (routing.triggeredIcon) {
+          const donorKey = normalizeDonorHandleKey(e.donor)
+          if (donorKey) workingActivations[donorKey] = match.id
+        }
         bonusById.set(match.id, (bonusById.get(match.id) ?? 0) + e.points)
         matchedItems.push({
           donor: e.donorName?.trim() || e.donor,
@@ -1380,9 +1431,16 @@ export default function WowmediaDashboard({
           matchId: match.id,
           matchName: match.name,
           matchUser: match.user,
+          triggeredIcon: routing.triggeredIcon,
+          reason: routing.reason ?? null,
         })
-        return { ...e, participantId: match.id }
-      })
+        nextEvents[i] = {
+          ...e,
+          participantId: match.id,
+          isTriggerIcon: routing.triggeredIcon || e.isTriggerIcon,
+          activationSource: routing.reason ?? e.activationSource,
+        }
+      }
 
       if (matchedCount === 0) return prev
 
@@ -1399,6 +1457,11 @@ export default function WowmediaDashboard({
       let nextHistory = prev.collectionHistory
       for (const m of matchedItems) {
         const afterScore = nextParticipants.find((p) => p.id === m.matchId)?.score
+        const suffix = m.triggeredIcon
+          ? ' [icono activador]'
+          : m.reason === 'icon_activation'
+            ? ' [por icono activador]'
+            : ''
         nextHistory = appendCollectionHistory(nextHistory, {
           room: prev.room,
           mode: prev.activeEvent,
@@ -1408,7 +1471,7 @@ export default function WowmediaDashboard({
           participantName: m.matchName,
           participantUser: m.matchUser,
           donorOrActor: m.donor,
-          detail: `Auto-asignación regalo ${m.gift}`,
+          detail: `Auto-asignación regalo ${m.gift}${suffix}`,
           pointsDelta: m.points,
           resultingScore: afterScore,
         })
@@ -1424,6 +1487,7 @@ export default function WowmediaDashboard({
       const updated = checkAndAdvanceGoalLevel(prev, nextParticipants, nextEventScores)
       return {
         ...updated,
+        donorIconActivations: workingActivations,
         giftEvents: nextEvents,
         collectionHistory: nextHistory,
         mechanics: {
@@ -1513,6 +1577,9 @@ export default function WowmediaDashboard({
         const nextDonorRules = Object.fromEntries(
           Object.entries(prev.donorAutoAssignRules ?? {}).filter(([, pId]) => pId !== id),
         )
+        const nextIconActivations = Object.fromEntries(
+          Object.entries(prev.donorIconActivations ?? {}).filter(([, pId]) => pId !== id),
+        )
         const nextMultiPk = prev.multiPk
           ? {
               ...prev.multiPk,
@@ -1523,6 +1590,7 @@ export default function WowmediaDashboard({
           ...prev,
           autoAssignTargetId: prev.autoAssignTargetId === id ? null : prev.autoAssignTargetId,
           donorAutoAssignRules: nextDonorRules,
+          donorIconActivations: nextIconActivations,
           multiPk: nextMultiPk,
           participants: prev.participants.map((p) =>
             p.id === id ? { ...p, active: false } : p,
@@ -1848,6 +1916,7 @@ export default function WowmediaDashboard({
         participants: nextParticipants,
         autoAssignTargetId: null,
         donorAutoAssignRules: {},
+        donorIconActivations: {},
         multiPk: {
           slotsCount: prev.multiPk?.slotsCount ?? Math.max(2, Math.min(8, activeIds.length || 4)),
           participantIds: activeIds.slice(
@@ -1953,13 +2022,14 @@ export default function WowmediaDashboard({
         participants: initialMembers,
         autoAssignTargetId: null,
         donorAutoAssignRules: {},
+        donorIconActivations: {},
         multiPk: {
           slotsCount: prev.multiPk?.slotsCount ?? 4,
           participantIds: initialMembers.map((m) => m.id),
         },
         eventScores: {},
         vs: { ...prev.vs, leftParticipantId: 0, rightParticipantId: 0 },
-        goals: { ...prev.goals, representativeId: 1 },
+        goals: { ...prev.goals, representativeId: initialMembers[0]?.id ?? 0 },
         potato: { ...prev.potato, currentTurnParticipantId: 1, turnScore: 0, championParticipantId: null },
       }
     })
@@ -2111,23 +2181,31 @@ export default function WowmediaDashboard({
   }
 
   function handleRemoveParticipant(id: number) {
-    setState((prev) => ({
-      ...prev,
-      autoAssignTargetId: prev.autoAssignTargetId === id ? null : prev.autoAssignTargetId,
-      donorAutoAssignRules: Object.fromEntries(
-        Object.entries(prev.donorAutoAssignRules ?? {}).filter(([, pId]) => pId !== id),
-      ),
-      multiPk: prev.multiPk
-        ? {
-            ...prev.multiPk,
-            participantIds: prev.multiPk.participantIds.map((pid) => (pid === id ? 0 : pid)),
-          }
-        : prev.multiPk,
-      participants: prev.participants.filter((p) => p.id !== id),
-      giftEvents: prev.giftEvents.map((g) =>
-        g.participantId === id ? { ...g, participantId: 0 } : g,
-      ),
-    }))
+    forceImmediateSaveRef.current = true
+    setState((prev) => {
+      const nextParticipants = prev.participants.filter((p) => p.id !== id)
+      return {
+        ...prev,
+        autoAssignTargetId: prev.autoAssignTargetId === id ? null : prev.autoAssignTargetId,
+        donorAutoAssignRules: Object.fromEntries(
+          Object.entries(prev.donorAutoAssignRules ?? {}).filter(([, pId]) => pId !== id),
+        ),
+        donorIconActivations: Object.fromEntries(
+          Object.entries(prev.donorIconActivations ?? {}).filter(([, pId]) => pId !== id),
+        ),
+        multiPk: prev.multiPk
+          ? {
+              ...prev.multiPk,
+              participantIds: prev.multiPk.participantIds.map((pid) => (pid === id ? 0 : pid)),
+            }
+          : prev.multiPk,
+        participants: nextParticipants,
+        rooms: syncRoomMembers(prev.rooms, prev.room, nextParticipants),
+        giftEvents: prev.giftEvents.map((g) =>
+          g.participantId === id ? { ...g, participantId: 0 } : g,
+        ),
+      }
+    })
   }
 
   function handleLinkAllFromDonor(donorHandle: string, participantId: number) {
@@ -2261,6 +2339,23 @@ export default function WowmediaDashboard({
     showToast('Regla automática del donador eliminada.')
   }
 
+  function handleClearDonorIconActivation(donorKey?: string) {
+    forceImmediateSaveRef.current = true
+    setState((prev) => {
+      if (!donorKey) {
+        return { ...prev, donorIconActivations: {} }
+      }
+      const nextActivations = { ...(prev.donorIconActivations ?? {}) }
+      delete nextActivations[donorKey]
+      return { ...prev, donorIconActivations: nextActivations }
+    })
+    showToast(
+      donorKey
+        ? `Activación por icono de ${donorKey} eliminada.`
+        : 'Todas las activaciones por icono fueron limpiadas.',
+    )
+  }
+
   function handleAssignGift(eventId: number, nextParticipantId: number) {
     forceImmediateSaveRef.current = true
     setState((prev) => {
@@ -2270,6 +2365,7 @@ export default function WowmediaDashboard({
       // Usar los puntos exactos ya registrados del evento para evitar doble multiplicación al reasignar
       // y preservar el icono activador (p.gift / p.giftIconUrl) asignado a cada participante
       const exactPoints = currentEvent.points
+      const donorKey = normalizeDonorHandleKey(currentEvent.donor)
 
       const nextParticipants = prev.participants.map((p) => {
         if (p.id === currentEvent.participantId) {
@@ -2284,12 +2380,41 @@ export default function WowmediaDashboard({
         return p
       })
 
-      const nextEvents = prev.giftEvents.map((e) =>
-        e.id === eventId ? { ...e, participantId: nextParticipantId } : e,
-      )
-
       const targetPerson = nextParticipants.find((p) => p.id === nextParticipantId)
       const prevPerson = nextParticipants.find((p) => p.id === currentEvent.participantId)
+      const matchesTargetIcon = Boolean(
+        targetPerson &&
+          isGiftTriggerIconForParticipant(targetPerson, prev.giftCatalog, {
+            giftName: currentEvent.gift,
+            tiktokGiftId: currentEvent.tiktokGiftId,
+          }),
+      )
+
+      const nextDonorIconActivations: Record<string, number> = {
+        ...(prev.donorIconActivations ?? {}),
+      }
+      if (donorKey) {
+        if (matchesTargetIcon && nextParticipantId > 0) {
+          nextDonorIconActivations[donorKey] = nextParticipantId
+        } else if (
+          nextParticipantId === 0 &&
+          currentEvent.isTriggerIcon &&
+          nextDonorIconActivations[donorKey] === currentEvent.participantId
+        ) {
+          delete nextDonorIconActivations[donorKey]
+        }
+      }
+
+      const nextEvents = prev.giftEvents.map((e) =>
+        e.id === eventId
+          ? {
+              ...e,
+              participantId: nextParticipantId,
+              isTriggerIcon: matchesTargetIcon || (nextParticipantId === 0 ? undefined : e.isTriggerIcon),
+              activationSource: matchesTargetIcon ? ('trigger_icon' as const) : e.activationSource,
+            }
+          : e,
+      )
       const nextHistory = appendCollectionHistory(prev.collectionHistory, {
         room: currentEvent.room || prev.room,
         mode: prev.activeEvent,
@@ -2335,6 +2460,7 @@ export default function WowmediaDashboard({
       const updated = checkAndAdvanceGoalLevel(prev, nextParticipants, nextEventScores)
       return {
         ...updated,
+        donorIconActivations: nextDonorIconActivations,
         giftEvents: nextEvents,
         collectionHistory: nextHistory,
         mechanics: {
@@ -2364,44 +2490,102 @@ export default function WowmediaDashboard({
       .map((n) => String(n).padStart(2, '0'))
       .join(':')
 
+    const donorKey = normalizeDonorHandleKey(payload.donor)
+    const isMetasMode = prev.activeEvent === 'Metas'
+    const collectionBlocked =
+      Boolean(prev.collectionPaused) || (isMetasMode && !isMetasCollecting(prev))
+
+    const routing = collectionBlocked
+      ? { participant: null, reason: null, triggeredIcon: false }
+      : payload.participantId === 0 || isMetasMode
+        ? resolveGiftRouting(prev, {
+            donorHandle: payload.donor,
+            giftName: payload.giftItem.name,
+            tiktokGiftId: payload.giftItem.tiktokGiftId,
+          })
+        : null
+
+    // En Metas mientras corre, TODOS los regalos van a la representante activa; fuera de Metas,
+    // se respeta la selección manual o las reglas de icono activador.
+    const resolvedParticipantId = collectionBlocked
+      ? 0
+      : isMetasMode
+        ? (payload.participantId > 0 ? payload.participantId : (routing?.participant?.id ?? 0))
+        : payload.participantId > 0
+          ? payload.participantId
+          : (routing?.participant?.id ?? 0)
+    const manualTarget =
+      !isMetasMode && payload.participantId > 0
+        ? prev.participants.find((p) => p.id === payload.participantId)
+        : undefined
+    const isTriggerIcon =
+      !isMetasMode &&
+      !collectionBlocked &&
+      Boolean(
+        routing?.triggeredIcon ||
+          (manualTarget &&
+            isGiftTriggerIconForParticipant(manualTarget, prev.giftCatalog, {
+              giftName: payload.giftItem.name,
+              tiktokGiftId: payload.giftItem.tiktokGiftId,
+            })),
+      )
+
+    const nextDonorIconActivations =
+      !isMetasMode && isTriggerIcon && resolvedParticipantId > 0 && donorKey
+        ? {
+            ...(prev.donorIconActivations ?? {}),
+            [donorKey]: resolvedParticipantId,
+          }
+        : prev.donorIconActivations
+
     const nextEventId = Math.max(0, ...prev.giftEvents.map((g) => g.id)) + 1
     const mech = prev.mechanics[prev.activeEvent]
     const effectivePoints = mech.multiplierActive
       ? payload.giftItem.points * mech.multiplierFactor
       : payload.giftItem.points
 
+    // Preservar siempre el icono activador (p.gift / p.giftIconUrl) de la participante
     const nextParticipants =
-      payload.participantId > 0
+      resolvedParticipantId > 0
         ? prev.participants.map((p) =>
-            p.id === payload.participantId
+            p.id === resolvedParticipantId
               ? {
                   ...p,
                   score: p.score + effectivePoints,
-                  gift: payload.giftItem.name,
-                  giftIconUrl: payload.giftItem.iconUrl ?? p.giftIconUrl,
                 }
               : p,
           )
         : prev.participants
 
     const nextEventScores =
-      prev.activeEvent !== 'Activaciones' && payload.participantId > 0
-        ? addToEventScores(prev.eventScores, prev.activeEvent, payload.participantId, effectivePoints)
+      prev.activeEvent !== 'Activaciones' && resolvedParticipantId > 0
+        ? addToEventScores(prev.eventScores, prev.activeEvent, resolvedParticipantId, effectivePoints)
         : prev.eventScores
 
-    const targetPerson = nextParticipants.find((p) => p.id === payload.participantId)
+    const targetPerson = nextParticipants.find((p) => p.id === resolvedParticipantId)
     const updated = checkAndAdvanceGoalLevel(prev, nextParticipants, nextEventScores)
+    const activationSuffix = prev.collectionPaused
+      ? ' · recolección detenida'
+      : isMetasMode && !isMetasCollecting(prev)
+        ? ' · meta en espera'
+        : routing?.reason === 'metas_all_gifts'
+          ? ' · meta (todos los regalos)'
+          : isTriggerIcon
+            ? ' · icono activador'
+            : routing?.reason === 'icon_activation'
+              ? ' · por icono activador'
+              : ''
     const nextHistory = appendCollectionHistory(prev.collectionHistory, {
       timeLabel: timeStr,
       room: prev.room,
       mode: prev.activeEvent,
       round: prev.timers[prev.activeEvent]?.round ?? 1,
       kind: payload.source === 'tiktok' ? 'gift_tiktok' : 'gift_manual',
-      participantId: payload.participantId,
+      participantId: resolvedParticipantId,
       participantName: targetPerson?.name ?? 'Sin asignar',
       participantUser: targetPerson?.user ?? '—',
       donorOrActor: payload.donor,
-      detail: `${payload.giftItem.name} (${payload.detailNote})`,
+      detail: `${payload.giftItem.name} (${payload.detailNote}${activationSuffix})`,
       pointsDelta: effectivePoints,
       resultingScore: targetPerson?.score,
       multiplierApplied: mech.multiplierActive ? mech.multiplierFactor : undefined,
@@ -2409,6 +2593,7 @@ export default function WowmediaDashboard({
 
     return {
       ...updated,
+      donorIconActivations: nextDonorIconActivations,
       totalEventsCount: prev.totalEventsCount + 1,
       collectionHistory: nextHistory,
       giftEvents: [
@@ -2416,24 +2601,30 @@ export default function WowmediaDashboard({
           id: nextEventId,
           donor: payload.donor,
           gift: payload.giftItem.name,
+          giftIconUrl: payload.giftItem.iconUrl,
           points: effectivePoints,
           time: timeStr,
-          participantId: payload.participantId,
+          participantId: resolvedParticipantId,
           room: prev.room,
           source: payload.source,
+          tiktokGiftId: payload.giftItem.tiktokGiftId,
+          isTriggerIcon: isTriggerIcon || undefined,
+          activationSource: isTriggerIcon ? 'trigger_icon' : (routing?.reason ?? undefined),
         },
         ...prev.giftEvents.slice(0, 199),
       ],
-      mechanics: {
-        ...prev.mechanics,
-        [prev.activeEvent]: {
-          ...mech,
-          multiplierGiftProgress: mech.multiplierGiftProgress + 1,
-        },
-      },
+      mechanics: collectionBlocked
+        ? prev.mechanics
+        : {
+            ...prev.mechanics,
+            [prev.activeEvent]: {
+              ...mech,
+              multiplierGiftProgress: mech.multiplierGiftProgress + 1,
+            },
+          },
       potato:
         prev.activeEvent === 'Papa Quemada' &&
-        payload.participantId === prev.potato.currentTurnParticipantId
+        resolvedParticipantId === prev.potato.currentTurnParticipantId
           ? { ...prev.potato, turnScore: prev.potato.turnScore + effectivePoints }
           : prev.potato,
     }
@@ -2460,30 +2651,36 @@ export default function WowmediaDashboard({
     nextRemaining: number,
     alsoUpdateDefault = false,
   ) {
+    const safeRemaining = Math.max(0, Math.round(nextRemaining))
     forceImmediateSaveRef.current = true
+    pendingSaveRef.current = true
     setState((prev) => {
       const curr = prev.timers[event]
-      const nextDuration = alsoUpdateDefault ? nextRemaining : curr.durationSeconds
+      const nextDuration = alsoUpdateDefault ? safeRemaining : curr.durationSeconds
+      const nextVersion = (prev.version ?? 0) + 1
+      clientVersionRef.current = Math.max(clientVersionRef.current, nextVersion)
       return {
         ...prev,
+        version: nextVersion,
         timers: {
           ...prev.timers,
           [event]: {
             ...curr,
-            remainingSeconds: nextRemaining,
+            remainingSeconds: safeRemaining,
             durationSeconds: nextDuration,
-            status: nextRemaining > 0 && curr.status === 'finished' ? 'paused' : curr.status,
+            status: safeRemaining > 0 && curr.status === 'finished' ? 'paused' : curr.status,
+            endsAt: curr.status === 'running' ? Date.now() + safeRemaining * 1000 : undefined,
           },
         },
         configs: alsoUpdateDefault
           ? {
               ...prev.configs,
-              [event]: { ...prev.configs[event], durationSeconds: nextRemaining },
+              [event]: { ...prev.configs[event], durationSeconds: safeRemaining },
             }
           : prev.configs,
       }
     })
-    showToast(`Tiempo de ${event} actualizado a ${formatClock(nextRemaining)}.`)
+    showToast(`Tiempo de ${event} actualizado a ${formatClock(safeRemaining)}.`)
   }
 
   function handleUpdateDefaultDuration(event: EventName, nextDuration: number) {
@@ -2521,7 +2718,18 @@ export default function WowmediaDashboard({
           ...prev,
           timers: {
             ...prev.timers,
-            [event]: { ...curr, status: 'idle', remainingSeconds: cfgDur },
+            [event]: { ...curr, status: 'idle', remainingSeconds: cfgDur, endsAt: undefined },
+          },
+        }
+      }
+
+      if (action === 'paused') {
+        const pausedRem = getLiveRemainingSeconds(curr)
+        return {
+          ...prev,
+          timers: {
+            ...prev.timers,
+            [event]: { ...curr, status: 'paused', remainingSeconds: pausedRem, endsAt: undefined },
           },
         }
       }
@@ -2531,12 +2739,30 @@ export default function WowmediaDashboard({
       }
 
       const nextRem =
-        action === 'running' && curr.remainingSeconds === 0 ? cfgDur : curr.remainingSeconds
+        action === 'running' && curr.remainingSeconds === 0 ? cfgDur : getLiveRemainingSeconds(curr)
+      // Al iniciar Metas desde idle/finished, asegurar marcador en 0 y nivel 1 antes de recolectar
+      const isFreshMetasStart =
+        event === 'Metas' &&
+        action === 'running' &&
+        (curr.status === 'idle' || curr.status === 'finished')
+      const startSeconds = isFreshMetasStart ? cfgDur : nextRem
       return {
         ...prev,
+        collectionPaused: action === 'running' ? false : prev.collectionPaused,
+        eventScores: isFreshMetasStart
+          ? resetEventScoreBoard(prev.eventScores, 'Metas')
+          : prev.eventScores,
+        goals: isFreshMetasStart
+          ? { ...prev.goals, scenarioLevel: 1, extraTimeAddedSeconds: 0 }
+          : prev.goals,
         timers: {
           ...prev.timers,
-          [event]: { ...curr, status: action, remainingSeconds: nextRem },
+          [event]: {
+            ...curr,
+            status: action,
+            remainingSeconds: startSeconds,
+            endsAt: action === 'running' ? Date.now() + startSeconds * 1000 : undefined,
+          },
         },
       }
     })
@@ -2757,12 +2983,15 @@ export default function WowmediaDashboard({
   function handleVsRematch() {
     forceImmediateSaveRef.current = true
     setState((prev) => {
-      const nextRevancha = prev.vs.revanchasCount + 1
-      const nextRound = prev.timers.VS.round + 1
-      const left = prev.participants.find((p) => p.id === prev.vs.leftParticipantId)
-      const right = prev.participants.find((p) => p.id === prev.vs.rightParticipantId)
-      const nextHistory = appendCollectionHistory(prev.collectionHistory, {
-        room: prev.room,
+      // Si el duelo anterior aún no se había finalizado, cerrarlo primero para sumar +1 win automático al ganador
+      const closed =
+        prev.timers.VS.status !== 'finished' ? finalizeCompetitionRound(prev, 'VS', 0) : prev
+      const nextRevancha = closed.vs.revanchasCount + 1
+      const nextRound = closed.timers.VS.round + 1
+      const left = closed.participants.find((p) => p.id === closed.vs.leftParticipantId)
+      const right = closed.participants.find((p) => p.id === closed.vs.rightParticipantId)
+      const nextHistory = appendCollectionHistory(closed.collectionHistory, {
+        room: closed.room,
         mode: 'VS',
         round: nextRound,
         kind: 'round_reset',
@@ -2775,26 +3004,28 @@ export default function WowmediaDashboard({
       })
 
       return {
-        ...prev,
+        ...closed,
         collectionHistory: nextHistory,
-        eventScores: resetEventScoreBoard(prev.eventScores, 'VS'),
+        donorIconActivations: {},
+        eventScores: resetEventScoreBoard(closed.eventScores, 'VS'),
         vs: {
-          ...prev.vs,
+          ...closed.vs,
           revanchasCount: nextRevancha,
         },
         timers: {
-          ...prev.timers,
+          ...closed.timers,
           VS: {
-            ...prev.timers.VS,
-            remainingSeconds: prev.configs.VS.durationSeconds,
+            ...closed.timers.VS,
+            remainingSeconds: closed.configs.VS.durationSeconds,
             status: 'running',
             round: nextRound,
+            endsAt: Date.now() + closed.configs.VS.durationSeconds * 1000,
           },
         },
         mechanics: {
-          ...prev.mechanics,
+          ...closed.mechanics,
           VS: {
-            ...prev.mechanics.VS,
+            ...closed.mechanics.VS,
             frozen: false,
             frozenScores: {},
             multiplierActive: false,
@@ -2804,7 +3035,7 @@ export default function WowmediaDashboard({
         },
       }
     })
-    showToast('Revancha iniciada: VS reiniciado a 0 pts (Activaciones intacto).')
+    showToast('Revancha iniciada: win anterior registrado y VS reiniciado a 0 pts.')
   }
 
   function handleResetEventScores(event: EventName) {
@@ -2841,6 +3072,7 @@ export default function WowmediaDashboard({
       return {
         ...prev,
         collectionHistory: nextHistory,
+        donorIconActivations: {},
         eventScores: resetEventScoreBoard(prev.eventScores, event),
         timers: {
           ...prev.timers,
@@ -2849,6 +3081,7 @@ export default function WowmediaDashboard({
             remainingSeconds: prev.configs[event].durationSeconds,
             status: 'idle',
             round: nextRound,
+            endsAt: undefined,
           },
         },
         mechanics: {
@@ -2887,6 +3120,20 @@ export default function WowmediaDashboard({
     }))
   }
 
+  function handleAssignTeam(participantId: number, teamId: TeamId) {
+    forceImmediateSaveRef.current = true
+    setState((prev) => {
+      const nextParticipants = prev.participants.map((p) =>
+        p.id === participantId ? { ...p, teamId } : p,
+      )
+      return {
+        ...prev,
+        participants: nextParticipants,
+        rooms: syncRoomMembers(prev.rooms, prev.room, nextParticipants),
+      }
+    })
+  }
+
   function handleCycleTeam(participantId: number) {
     const order: TeamId[] = ['rosa', 'azul', 'morado']
     setState((prev) => {
@@ -2914,27 +3161,84 @@ export default function WowmediaDashboard({
         multiplierFactor:
           patch.multiplierFactor ?? prev.mechanics[event].multiplierFactor,
       }
-      return {
+      const nextBase: WowmediaLiveState = {
         ...prev,
         configs: { ...prev.configs, [event]: updatedConfig },
         mechanics: { ...prev.mechanics, [event]: updatedMech },
+        goals:
+          event === 'Metas'
+            ? {
+                ...prev.goals,
+                ...(patch.goalMode ? { mode: patch.goalMode } : {}),
+                ...(typeof patch.libreTarget === 'number'
+                  ? { libreTarget: Math.max(100, patch.libreTarget) }
+                  : {}),
+              }
+            : prev.goals,
       }
+      return event === 'Metas'
+        ? advanceGoalLevelIfReached(nextBase, nextBase.participants, nextBase.eventScores).state
+        : nextBase
     })
   }
 
   function handleUpdateGoals(patch: Partial<WowmediaLiveState['goals']>) {
-    setState((prev) => ({
-      ...prev,
-      goals: { ...prev.goals, ...patch },
-    }))
+    forceImmediateSaveRef.current = true
+    setState((prev) => {
+      const metasStatus = prev.timers.Metas.status
+      const shouldResetScoreForNewRep =
+        typeof patch.representativeId === 'number' &&
+        patch.representativeId !== prev.goals.representativeId &&
+        (metasStatus === 'idle' || metasStatus === 'finished')
+      const nextBase: WowmediaLiveState = {
+        ...prev,
+        eventScores: shouldResetScoreForNewRep
+          ? resetEventScoreBoard(prev.eventScores, 'Metas')
+          : prev.eventScores,
+        goals: {
+          ...prev.goals,
+          ...patch,
+          ...(shouldResetScoreForNewRep ? { scenarioLevel: 1, extraTimeAddedSeconds: 0 } : {}),
+        },
+        timers: shouldResetScoreForNewRep
+          ? {
+              ...prev.timers,
+              Metas: {
+                ...prev.timers.Metas,
+                remainingSeconds: prev.configs.Metas.durationSeconds,
+                status: 'idle',
+                endsAt: undefined,
+              },
+            }
+          : prev.timers,
+        configs: {
+          ...prev.configs,
+          Metas: {
+            ...prev.configs.Metas,
+            ...(patch.mode ? { goalMode: patch.mode } : {}),
+            ...(typeof patch.libreTarget === 'number'
+              ? { libreTarget: Math.max(100, patch.libreTarget) }
+              : {}),
+          },
+        },
+      }
+      if (patch.mode === 'escenario' || typeof patch.representativeId === 'number') {
+        return advanceGoalLevelIfReached(nextBase, nextBase.participants, nextBase.eventScores)
+          .state
+      }
+      return nextBase
+    })
   }
 
   function handleAdvanceGoalLevel() {
+    forceImmediateSaveRef.current = true
     setState((prev) => {
       if (prev.goals.scenarioLevel >= 4) return prev
       const nextLevel = (prev.goals.scenarioLevel + 1) as 1 | 2 | 3 | 4
       const extra = prev.configs.Metas.extraTimeSeconds
       const currTimer = prev.timers.Metas
+      const nowMs = Date.now()
+      const nextRem = getLiveRemainingSeconds(currTimer, nowMs) + extra
       return {
         ...prev,
         goals: {
@@ -2946,12 +3250,116 @@ export default function WowmediaDashboard({
           ...prev.timers,
           Metas: {
             ...currTimer,
-            remainingSeconds: currTimer.remainingSeconds + extra,
+            remainingSeconds: nextRem,
+            endsAt:
+              currTimer.status === 'running'
+                ? Math.max(nowMs, currTimer.endsAt ?? nowMs) + extra * 1000
+                : undefined,
           },
         },
       }
     })
     showToast('Nivel completado: se sumó el tiempo extra configurado.')
+  }
+
+  function handleToggleGoalEliminated(participantId: number) {
+    const snap = stateRef.current.participants.find((p) => p.id === participantId)
+    if (!snap) return
+    const willEliminate = !snap.eliminatedFromGoals
+    forceImmediateSaveRef.current = true
+    setState((prev) => {
+      const target = prev.participants.find((p) => p.id === participantId)
+      if (!target) return prev
+      const nextParticipants = prev.participants.map((p) =>
+        p.id === participantId
+          ? { ...p, eliminatedFromGoals: !p.eliminatedFromGoals }
+          : p,
+      )
+      const nextHistory = appendCollectionHistory(prev.collectionHistory, {
+        room: prev.room,
+        mode: prev.activeEvent,
+        round: prev.timers[prev.activeEvent]?.round ?? 1,
+        kind: 'adjust_manual',
+        participantId: target.id,
+        participantName: target.name,
+        participantUser: target.user,
+        donorOrActor: user.name || 'Operador',
+        detail: !target.eliminatedFromGoals
+          ? `Eliminada en Metas (oculta en Activaciones; conserva ${target.score.toLocaleString('es-CO')} pts)`
+          : `Restaurada en tabla y overlay de Activaciones (${target.score.toLocaleString('es-CO')} pts)`,
+        pointsDelta: 0,
+        resultingScore: target.score,
+      })
+      return {
+        ...prev,
+        participants: nextParticipants,
+        rooms: syncRoomMembers(prev.rooms, prev.room, nextParticipants),
+        collectionHistory: nextHistory,
+      }
+    })
+    showToast(
+      willEliminate
+        ? `${snap.name} ocultada de Activaciones. NO se dio de baja y conserva ${snap.score.toLocaleString('es-CO')} pts para el final.`
+        : `${snap.name} restaurada en la tabla y overlay de Activaciones.`,
+    )
+  }
+
+  function handleUpdateExtras(patch: Partial<ExtrasState>) {
+    forceImmediateSaveRef.current = true
+    setState((prev) => ({
+      ...prev,
+      extras: {
+        ...(prev.extras ?? createInitialExtrasState()),
+        ...patch,
+      },
+    }))
+  }
+
+  function handleRestoreAllGoalEliminated() {
+    forceImmediateSaveRef.current = true
+    setState((prev) => {
+      const count = prev.participants.filter((p) => p.eliminatedFromGoals).length
+      if (count === 0) return prev
+      const nextParticipants = prev.participants.map((p) => ({
+        ...p,
+        eliminatedFromGoals: false,
+      }))
+      return {
+        ...prev,
+        participants: nextParticipants,
+        rooms: syncRoomMembers(prev.rooms, prev.room, nextParticipants),
+      }
+    })
+    showToast('Todas las participantes eliminadas volvieron a mostrarse en Activaciones.')
+  }
+
+  function handleRewindGoalLevel() {
+    forceImmediateSaveRef.current = true
+    setState((prev) => {
+      if (prev.goals.scenarioLevel <= 1) return prev
+      const prevLevel = (prev.goals.scenarioLevel - 1) as 1 | 2 | 3 | 4
+      const extra = prev.configs.Metas.extraTimeSeconds
+      const currTimer = prev.timers.Metas
+      const nowMs = Date.now()
+      const nextRem = Math.max(0, getLiveRemainingSeconds(currTimer, nowMs) - extra)
+      return {
+        ...prev,
+        goals: {
+          ...prev.goals,
+          scenarioLevel: prevLevel,
+          extraTimeAddedSeconds: Math.max(0, prev.goals.extraTimeAddedSeconds - extra),
+        },
+        timers: {
+          ...prev.timers,
+          Metas: {
+            ...currTimer,
+            remainingSeconds: nextRem,
+            endsAt: currTimer.status === 'running' ? nowMs + nextRem * 1000 : undefined,
+          },
+        },
+      }
+    })
+    showToast('Nivel ajustado hacia atrás.')
   }
 
   function handlePotatoAction(
@@ -3260,6 +3668,7 @@ export default function WowmediaDashboard({
                 onSetAutoAssignTarget={handleSetAutoAssignTarget}
                 onLinkAllFromDonor={handleLinkAllFromDonor}
                 onRemoveDonorRule={handleRemoveDonorRule}
+                onClearDonorIconActivation={handleClearDonorIconActivation}
                 onResetRound={handleResetActivationsRound}
                 onSyncParticipant={handleSyncParticipantTikTok}
                 onSyncAllParticipants={handleSyncAllParticipantsTikTok}
@@ -3280,6 +3689,8 @@ export default function WowmediaDashboard({
                 onToggleFog={handleToggleFog}
                 onToggleFreeze={handleToggleFreeze}
                 onActivateMultiplier={handleActivateMultiplier}
+                onToggleGoalEliminated={handleToggleGoalEliminated}
+                onRestoreAllGoalEliminated={handleRestoreAllGoalEliminated}
               />
             ) : (
               <CompetitionView
@@ -3311,15 +3722,23 @@ export default function WowmediaDashboard({
                 onVsRematch={handleVsRematch}
                 onSetWidgetStyle={handleSetWidgetStyle}
                 onCycleTeam={handleCycleTeam}
+                onAssignTeam={handleAssignTeam}
                 onUpdateConfig={handleUpdateConfig}
                 onUpdateGoals={handleUpdateGoals}
                 onAdvanceGoalLevel={handleAdvanceGoalLevel}
+                onRewindGoalLevel={handleRewindGoalLevel}
+                onToggleGoalEliminated={handleToggleGoalEliminated}
                 onPotatoAction={handlePotatoAction}
                 remoteGifts={remoteGifts}
+                loadingRemoteGifts={loadingRemoteGifts}
+                onRefreshRemoteGifts={() => void loadTikTokGiftIcons(true)}
+                onOpenCatalog={() => setEditingCatalog(true)}
+                onAssignParticipantGift={handleAssignParticipantGift}
                 onAssignGift={handleAssignGift}
                 onAutoAssignRoomGifts={handleAutoAssignRoomGifts}
                 onLinkAllFromDonor={handleLinkAllFromDonor}
                 onRemoveDonorRule={handleRemoveDonorRule}
+                onClearDonorIconActivation={handleClearDonorIconActivation}
               />
             )}
           </>
@@ -3351,6 +3770,10 @@ export default function WowmediaDashboard({
             onUpdateObsWidget={handleUpdateObsWidget}
             onResetObsWidget={handleResetObsWidget}
           />
+        )}
+
+        {tab === 'Extras' && (
+          <ExtrasView state={state} onUpdateExtras={handleUpdateExtras} />
         )}
 
         {tab === 'Reportes' && user.role === 'administrador' && <ReportsView state={state} />}
@@ -3503,18 +3926,52 @@ export default function WowmediaDashboard({
         </div>
 
         <Button
-          tone="danger"
-          disabled={!state.connected}
+          tone={state.collectionPaused ? 'primary' : 'danger'}
+          disabled={!state.connected && state.timers[state.activeEvent].status !== 'running'}
           onClick={() => {
-            setState((prev) => ({ ...prev, connected: false }))
-            void fetch('/api/wowmedia/tiktok', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ action: 'disconnect' }),
-            }).catch(() => {})
+            forceImmediateSaveRef.current = true
+            const willPause = !stateRef.current.collectionPaused
+            setState((prev) => {
+              const activeEv = prev.activeEvent
+              const activeTimer = prev.timers[activeEv]
+              // Detener recolección NUNCA desconecta la cuenta del LIVE ni reinicia puntajes
+              const nextTimerStatus =
+                willPause && activeEv !== 'Activaciones' && activeTimer.status === 'running'
+                  ? 'paused'
+                  : !willPause &&
+                      activeEv !== 'Activaciones' &&
+                      activeTimer.status === 'paused' &&
+                      activeTimer.remainingSeconds > 0
+                    ? 'running'
+                    : activeTimer.status
+              const nowMs = Date.now()
+              const frozenRem = getLiveRemainingSeconds(activeTimer, nowMs)
+              return {
+                ...prev,
+                collectionPaused: willPause,
+                timers:
+                  nextTimerStatus !== activeTimer.status
+                    ? {
+                        ...prev.timers,
+                        [activeEv]: {
+                          ...activeTimer,
+                          status: nextTimerStatus,
+                          remainingSeconds: frozenRem,
+                          endsAt:
+                            nextTimerStatus === 'running' ? nowMs + frozenRem * 1000 : undefined,
+                        },
+                      }
+                    : prev.timers,
+              }
+            })
+            showToast(
+              willPause
+                ? 'Recolección detenida. La conexión con el LIVE y los puntajes se mantienen intactos.'
+                : 'Recolección reanudada sobre la misma conexión del LIVE.',
+            )
           }}
         >
-          Detener recolección
+          {state.collectionPaused ? 'Reanudar recolección' : 'Detener recolección'}
         </Button>
       </footer>
 
@@ -3550,10 +4007,17 @@ export default function WowmediaDashboard({
                     ...prev,
                     activeEvent: pendingEvent,
                     selectedEvent: pendingEvent,
+                    collectionPaused: false,
+                    donorIconActivations:
+                      pendingEvent === 'Metas' ? {} : prev.donorIconActivations,
                     eventScores:
                       pendingEvent === 'Activaciones'
                         ? prev.eventScores
                         : resetEventScoreBoard(prev.eventScores, pendingEvent),
+                    goals:
+                      pendingEvent === 'Metas'
+                        ? { ...prev.goals, scenarioLevel: 1, extraTimeAddedSeconds: 0 }
+                        : prev.goals,
                     timers:
                       pendingEvent === 'Activaciones'
                         ? prev.timers
@@ -3565,6 +4029,7 @@ export default function WowmediaDashboard({
                               remainingSeconds: prev.configs[pendingEvent].durationSeconds,
                               status: 'idle',
                               round: 1,
+                              endsAt: undefined,
                             },
                           },
                     vs:

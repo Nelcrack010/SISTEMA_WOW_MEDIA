@@ -2,6 +2,7 @@
 
 import { useMemo } from 'react'
 import { Avatar, GiftBadgeIcon, Icon, TikTokLogo, resolveGiftIconUrl } from '@/components/dashboard/ui'
+import { GoalFireworksEffect } from '@/components/obs/GoalFireworksEffect'
 import {
   LiveOverlayEffectBanners,
   LiveOverlayEffectLayers,
@@ -60,13 +61,12 @@ export function MetasLiveOverlay({
     getOverlayDisplayScore(state, 'Metas', p, obsCfg, mech, operatorMode)
 
   const repList = useMemo(() => (rep ? [rep] : []), [rep])
+  const repScore = rep ? getScore(rep) : 0
   const recentGains = useScoreGainFlash(
     repList,
     getScore,
-    `${mech.frozen}-${operatorMode}-${Object.keys(mech.frozenScores).length}`,
+    `${repScore}-${mech.frozen}-${obsCfg.enableFogFreeze}-${operatorMode}-${Object.keys(mech.frozenScores).length}`,
   )
-
-  const repScore = rep ? getScore(rep) : 0
   const goalInfo = computeGoalProgress(
     repScore,
     state.goals.mode,
@@ -81,7 +81,11 @@ export function MetasLiveOverlay({
   )
   const topMvp = useMemo(() => computeTopMvp(roomEvents), [roomEvents])
 
-  const stateClasses = buildOverlayStageClasses({
+  const showCompletedBanner = isFinished || (goalInfo.completed && !goalInfo.isFevertime)
+  const goalWonVisual = !hideTelemetry && (goalInfo.completed || goalInfo.isFevertime)
+  const goalMissedVisual = !hideTelemetry && isFinished && !goalInfo.completed && !goalInfo.isFevertime
+
+  const baseClasses = buildOverlayStageClasses({
     variantClass: 'tt-goals-stage',
     obsCfg,
     effectsEnabled,
@@ -89,10 +93,17 @@ export function MetasLiveOverlay({
     frozenActive,
     multiplierActive,
     isCriticalCountdown,
-    isFinished: isFinished || goalInfo.completed,
+    isFinished: showCompletedBanner && !goalMissedVisual,
     timerStatus: timer.status,
     operatorMode,
   })
+  const stateClasses = [
+    baseClasses,
+    goalWonVisual ? (goalInfo.isFevertime ? 'goal-fever' : 'goal-won') : '',
+    goalMissedVisual ? 'goal-missed' : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
 
   const gainDelta = rep ? recentGains[rep.id] : undefined
   const giftIconUrl = rep ? resolveGiftIconUrl(rep.gift, state.giftCatalog, rep.giftIconUrl) : undefined
@@ -100,16 +111,22 @@ export function MetasLiveOverlay({
   const nameLabel = rep ? (hideNames ? 'Representante' : rep.name) : state.room
 
   return (
-    <div
-      className={stateClasses}
-      style={getOverlayScaleStyle(obsCfg.scale, isFullscreenObs, operatorMode)}
-    >
+    <>
+      <GoalFireworksEffect
+        active={effectsEnabled && goalWonVisual}
+        isFullscreenObs={isFullscreenObs}
+        celebrationKey={rep?.id ?? 0}
+      />
+      <div
+        className={stateClasses}
+        style={getOverlayScaleStyle(obsCfg.scale, isFullscreenObs, operatorMode)}
+      >
       <LiveOverlayEffectLayers
         effectsEnabled={effectsEnabled}
         fogActive={fogActive}
         frozenActive={frozenActive}
         multiplierActive={multiplierActive}
-        isFinished={isFinished || goalInfo.completed}
+        isFinished={goalWonVisual}
       />
 
       <header className="tt-act-header">
@@ -179,8 +196,18 @@ export function MetasLiveOverlay({
             </span>
           </div>
 
-          <span className={`tt-goals-pct-pill ${goalInfo.completed ? 'is-win' : ''}`}>
-            {hideTelemetry ? '??%' : goalInfo.completed ? 'WIN ✓' : `${goalInfo.percent}%`}
+          <span
+            className={`tt-goals-pct-pill ${goalWonVisual ? 'is-win' : ''} ${goalInfo.isFevertime && !hideTelemetry ? 'is-fever' : ''} ${goalMissedVisual ? 'is-missed' : ''}`}
+          >
+            {hideTelemetry
+              ? '??%'
+              : goalInfo.isFevertime
+                ? 'FEVER ∞'
+                : goalInfo.completed
+                  ? '🏆 WIN'
+                  : goalMissedVisual
+                    ? '✕ 00:00'
+                    : `${goalInfo.percent}%`}
           </span>
 
           {gainDelta ? (
@@ -230,7 +257,15 @@ export function MetasLiveOverlay({
         </div>
 
         <div className="tt-goals-subrow">
-          <span>{goalInfo.completed ? '¡META COMPLETADA!' : goalInfo.nextLabel}</span>
+          <span>
+            {goalInfo.isFevertime && !hideTelemetry
+              ? '¡FEVERTIME ∞ · ORO ACTIVO!'
+              : goalWonVisual
+                ? '🏆 ¡META ALCANZADA!'
+                : goalMissedVisual
+                  ? '✕ NO ALCANZADA · SIGUE SUMANDO'
+                  : goalInfo.nextLabel}
+          </span>
           {state.goals.mode === 'escenario' && cfg.extraTimeSeconds > 0 && (
             <em className="tt-goals-extra-pill">+{cfg.extraTimeSeconds}s por nivel</em>
           )}
@@ -241,10 +276,12 @@ export function MetasLiveOverlay({
         <footer className="tt-act-footer">
           <Icon name="crown" size={11} />
           <span>
-            TOP MVP: <strong>{topMvp.donor}</strong> · {topMvp.points.toLocaleString('es-CO')} pts
+            TOP MVP: <strong>{hideTelemetry ? 'Oculto' : topMvp.donor}</strong>
+            {!hideTelemetry && ` · ${topMvp.points.toLocaleString('es-CO')} pts`}
           </span>
         </footer>
       )}
-    </div>
+      </div>
+    </>
   )
 }

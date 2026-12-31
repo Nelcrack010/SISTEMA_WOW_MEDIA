@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { ObsWidgetRenderer } from '@/components/dashboard/ObsWidgetRenderer'
+import { getLiveRemainingSeconds } from '@/lib/wowmedia-defaults'
 import type { EventName, WowmediaLiveState } from '@/types/wowmedia'
 
 /**
@@ -47,7 +48,45 @@ export function ObsLiveWidget({
         if (next.updatedAt) {
           lastUpdatedAtRef.current = next.updatedAt
         }
-        setState(next)
+        setState((prev) => {
+          const incomingTimer = next.timers[event]
+          if (
+            event !== 'Activaciones' &&
+            incomingTimer?.status === 'running' &&
+            typeof incomingTimer.endsAt === 'number'
+          ) {
+            return {
+              ...next,
+              timers: {
+                ...next.timers,
+                [event]: {
+                  ...incomingTimer,
+                  remainingSeconds: getLiveRemainingSeconds(incomingTimer),
+                },
+              },
+            }
+          }
+          // Si no hay endsAt y ambos están corriendo en la misma ronda, evitar saltos hacia atrás
+          if (
+            event !== 'Activaciones' &&
+            prev.timers[event].status === 'running' &&
+            incomingTimer?.status === 'running' &&
+            prev.timers[event].round === incomingTimer.round &&
+            incomingTimer.remainingSeconds > prev.timers[event].remainingSeconds
+          ) {
+            return {
+              ...next,
+              timers: {
+                ...next.timers,
+                [event]: {
+                  ...incomingTimer,
+                  remainingSeconds: prev.timers[event].remainingSeconds,
+                },
+              },
+            }
+          }
+          return next
+        })
       }
     }
 
@@ -74,7 +113,45 @@ export function ObsLiveWidget({
         ) {
           lastVersionRef.current = incomingVer
           lastUpdatedAtRef.current = incomingUpdatedAt
-          setState(data.state)
+          const remoteState = data.state
+          setState((prev) => {
+            const incomingTimer = remoteState.timers[event]
+            if (
+              event !== 'Activaciones' &&
+              incomingTimer?.status === 'running' &&
+              typeof incomingTimer.endsAt === 'number'
+            ) {
+              return {
+                ...remoteState,
+                timers: {
+                  ...remoteState.timers,
+                  [event]: {
+                    ...incomingTimer,
+                    remainingSeconds: getLiveRemainingSeconds(incomingTimer),
+                  },
+                },
+              }
+            }
+            if (
+              event !== 'Activaciones' &&
+              prev.timers[event].status === 'running' &&
+              incomingTimer?.status === 'running' &&
+              prev.timers[event].round === incomingTimer.round &&
+              incomingTimer.remainingSeconds > prev.timers[event].remainingSeconds
+            ) {
+              return {
+                ...remoteState,
+                timers: {
+                  ...remoteState.timers,
+                  [event]: {
+                    ...incomingTimer,
+                    remainingSeconds: prev.timers[event].remainingSeconds,
+                  },
+                },
+              }
+            }
+            return remoteState
+          })
         }
       } catch {
         // Ignorar errores momentáneos de red en OBS o abortos al desmontar
@@ -96,6 +173,11 @@ export function ObsLiveWidget({
         const tickM = !isPaused && m.multiplierActive && m.multiplierSecondsLeft > 0
         if (!tickT && !tickM) return prev
 
+        const nextRem = tickT
+          ? typeof t.endsAt === 'number' && Number.isFinite(t.endsAt)
+            ? getLiveRemainingSeconds(t)
+            : Math.max(0, t.remainingSeconds - 1)
+          : t.remainingSeconds
         return {
           ...prev,
           timers: tickT
@@ -103,8 +185,9 @@ export function ObsLiveWidget({
                 ...prev.timers,
                 [event]: {
                   ...t,
-                  remainingSeconds: Math.max(0, t.remainingSeconds - 1),
-                  status: t.remainingSeconds - 1 <= 0 ? 'finished' : 'running',
+                  remainingSeconds: nextRem,
+                  status: nextRem <= 0 ? 'finished' : 'running',
+                  endsAt: nextRem <= 0 ? undefined : t.endsAt,
                 },
               }
             : prev.timers,

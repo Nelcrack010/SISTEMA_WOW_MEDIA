@@ -11,6 +11,7 @@ import {
   computeParticipantTopMvp,
   computeTopMvp,
   computeVsMetrics,
+  countDonorIconActivationsByParticipant,
   filterRoomGiftEvents,
   formatClock,
   getObsVisibleScore,
@@ -95,6 +96,10 @@ export function VsLiveOverlay({
   const topMvpRight = useMemo(
     () => (rightPerson ? computeParticipantTopMvp(roomEvents, rightPerson.id) : null),
     [roomEvents, rightPerson],
+  )
+  const iconActivationCounts = useMemo(
+    () => countDonorIconActivationsByParticipant(state.donorIconActivations, activeParticipants),
+    [state.donorIconActivations, activeParticipants],
   )
 
   const leftScore = leftPerson ? getDisplayScore(leftPerson) : 0
@@ -211,6 +216,7 @@ export function VsLiveOverlay({
     const gainDelta = recentGains[person.id]
     const extraLives = Math.floor(person.wins / Math.max(1, cfg.extraLifeWinsThreshold))
     const giftIconUrl = resolveGiftIconUrl(person.gift, state.giftCatalog, person.giftIconUrl)
+    const activatedCount = iconActivationCounts[person.id] ?? 0
     const handleLabel = hideNames
       ? '@oculto'
       : person.user.startsWith('@')
@@ -221,20 +227,17 @@ export function VsLiveOverlay({
     const content = (
       <>
         <div className="tt-avatar-wrap tt-vs-bar-avatar">
-          <Avatar person={person} size={28} />
-          <span className="tt-gift-mini" title={person.gift}>
-            <GiftBadgeIcon name={person.gift} iconUrl={giftIconUrl} size={13} />
-          </span>
+          <Avatar person={person} size={34} />
           {isLeader && (
             <span className="tt-vs-mini-crown" title="Líder actual">
-              <Icon name="crown" size={9} />
+              <Icon name="crown" size={10} />
             </span>
           )}
         </div>
 
         <div className="tt-vs-bar-identity">
           <strong className="tt-person-name">
-            <span>{nameLabel}</span>
+            <span className="tt-vs-static-label">{nameLabel}</span>
             {person.verified && !hideNames && (
               <em className="tt-verified" title="Cuenta verificada">
                 ✓
@@ -243,7 +246,14 @@ export function VsLiveOverlay({
           </strong>
           <span className="tt-person-user">
             <TikTokLogo size={10} />
-            <span>{handleLabel}</span>
+            <span className="tt-vs-static-label">{handleLabel}</span>
+          </span>
+          <span
+            className={`tt-vs-trigger-chip side-${side} ${activatedCount > 0 ? 'is-activated' : ''}`}
+            title={`1° envía ${person.gift} para activar · luego regalos grandes`}
+          >
+            <GiftBadgeIcon name={person.gift} iconUrl={giftIconUrl} size={18} />
+            {activatedCount > 0 && <em>⚡{activatedCount}</em>}
           </span>
           {obsCfg.showWinsMvp && (
             <span className="tt-vs-bar-meta">

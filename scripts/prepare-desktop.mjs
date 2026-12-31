@@ -263,6 +263,7 @@ async function prepareSeedDatabase() {
               giftIconUrl,
               score: 0,
               wins: 0,
+              eliminatedFromGoals: false,
               potatoStatus: p.active && idx === 0 ? 'turno' : 'espera',
             }
           })

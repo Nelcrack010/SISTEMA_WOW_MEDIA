@@ -7,6 +7,7 @@ import {
   computeGoalProgress,
   computeTopMvp,
   computeVsMetrics,
+  countDonorIconActivationsByParticipant,
   filterRoomGiftEvents,
   getParticipantEventScore,
   getTeamNames,
@@ -30,7 +31,59 @@ import {
 } from './HistoryModal'
 import { LiveGiftsMiniPanel } from './LiveGiftsMiniPanel'
 import { ObsWidgetRenderer } from './ObsWidgetRenderer'
-import { Avatar, Button, EditableTimer, Icon, ObsUrl, WidgetPerson } from './ui'
+import { TikTokGiftBrowserModal } from './TikTokGiftBrowserModal'
+import { Avatar, Button, EditableTimer, GiftBadgeIcon, Icon, ObsUrl, WidgetPerson, resolveGiftIconUrl } from './ui'
+
+/**
+ * Tira compacta que muestra los donadores que ya enviaron el icono activador de una participante
+ * en la ronda actual para habilitar sus regalos más grandes.
+ */
+function DonorIconActivationsStrip({
+  items,
+  isActive,
+  onClear,
+}: {
+  items: Array<{ donorKey: string; donorLabel: string; participantName: string; giftName: string }>
+  isActive: boolean
+  onClear: (donorKey?: string) => void
+}) {
+  if (items.length === 0) return null
+  return (
+    <div className="icon-activations-strip" role="status" aria-live="polite">
+      <div className="icon-activations-head">
+        <strong>
+          <Icon name="zap" size={12} /> Activaciones por icono ({items.length})
+        </strong>
+        <button
+          type="button"
+          className="icon-activations-clear"
+          disabled={!isActive}
+          onClick={() => onClear()}
+          title="Limpiar todas las activaciones por icono de esta ronda"
+        >
+          Limpiar
+        </button>
+      </div>
+      <div className="icon-activations-list">
+        {items.map((item) => (
+          <span key={item.donorKey} className="icon-activation-pill" title={`Activó a ${item.participantName} enviando ${item.giftName}`}>
+            <b>{item.donorLabel}</b>
+            <span>→ {item.participantName}</span>
+            <small>({item.giftName})</small>
+            <button
+              type="button"
+              disabled={!isActive}
+              onClick={() => onClear(item.donorKey)}
+              aria-label={`Quitar activación por icono de ${item.donorLabel}`}
+            >
+              ×
+            </button>
+          </span>
+        ))}
+      </div>
+    </div>
+  )
+}
 
 function GameControls({
   event,
@@ -209,15 +262,23 @@ export function CompetitionView({
   onVsRematch,
   onSetWidgetStyle,
   onCycleTeam,
+  onAssignTeam,
   onUpdateConfig,
   onUpdateGoals,
   onAdvanceGoalLevel,
+  onRewindGoalLevel,
+  onToggleGoalEliminated,
   onPotatoAction,
   remoteGifts = [],
+  loadingRemoteGifts = false,
+  onRefreshRemoteGifts,
+  onOpenCatalog,
+  onAssignParticipantGift,
   onAssignGift,
   onAutoAssignRoomGifts,
   onLinkAllFromDonor,
   onRemoveDonorRule,
+  onClearDonorIconActivation,
 }: {
   mode: EventName
   state: WowmediaLiveState
@@ -247,20 +308,40 @@ export function CompetitionView({
   onVsRematch: () => void
   onSetWidgetStyle: (event: EventName, style: WidgetStyle) => void
   onCycleTeam: (participantId: number) => void
+  onAssignTeam: (participantId: number, teamId: TeamId) => void
   onUpdateConfig: (event: EventName, patch: Partial<WowmediaLiveState['configs'][EventName]>) => void
   onUpdateGoals: (patch: Partial<WowmediaLiveState['goals']>) => void
   onAdvanceGoalLevel: () => void
+  onRewindGoalLevel: () => void
+  onToggleGoalEliminated: (participantId: number) => void
   onPotatoAction: (action: 'next' | 'eliminate' | 'save' | 'reset' | 'setTurn', targetId?: number) => void
   remoteGifts?: TikTokRemoteGift[]
+  loadingRemoteGifts?: boolean
+  onRefreshRemoteGifts?: () => void
+  onOpenCatalog?: () => void
+  onAssignParticipantGift: (
+    participantId: number,
+    giftName: string,
+    iconUrl?: string,
+    meta?: { tiktokGiftId?: number; diamonds?: number },
+  ) => void
   onAssignGift: (eventId: number, participantId: number) => void
   onAutoAssignRoomGifts: () => void
   onLinkAllFromDonor: (donorHandle: string, participantId: number) => void
   onRemoveDonorRule: (donorKey: string) => void
+  onClearDonorIconActivation: (donorKey?: string) => void
 }) {
   const [customGoalInput, setCustomGoalInput] = useState(String(state.goals.libreTarget))
+  const [goalRosterQuery, setGoalRosterQuery] = useState('')
+  const [vsRosterQuery, setVsRosterQuery] = useState('')
+  const [teamRosterQuery, setTeamRosterQuery] = useState('')
+  const [teamDragOverId, setTeamDragOverId] = useState<TeamId | null>(null)
+  const teamDragParticipantRef = useRef<number | null>(null)
   const [showOverlayPreview, setShowOverlayPreview] = useState(false)
   const [showHistoryModal, setShowHistoryModal] = useState(false)
   const [simulateTikTokView, setSimulateTikTokView] = useState(false)
+  const [pickingGiftFor, setPickingGiftFor] = useState<Participant | null>(null)
+  const [showAllIconsBrowser, setShowAllIconsBrowser] = useState(false)
   const [dragOverSide, setDragOverSide] = useState<'left' | 'right' | null>(null)
   const [dragInvalidSide, setDragInvalidSide] = useState<'left' | 'right' | null>(null)
   const [multiPkDragOverSlot, setMultiPkDragOverSlot] = useState<number | null>(null)
@@ -280,13 +361,21 @@ export function CompetitionView({
   }
 
   useEffect(() => {
-    if (!showOverlayPreview) return
+    setCustomGoalInput(String(state.goals.libreTarget))
+  }, [state.goals.libreTarget])
+
+  useEffect(() => {
+    if (!showOverlayPreview && !pickingGiftFor && !showAllIconsBrowser) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShowOverlayPreview(false)
+      if (e.key === 'Escape') {
+        setShowOverlayPreview(false)
+        setPickingGiftFor(null)
+        setShowAllIconsBrowser(false)
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [showOverlayPreview])
+  }, [showOverlayPreview, pickingGiftFor, showAllIconsBrowser])
 
   // Participantes proyectados con el puntaje propio de esta dinámica (independiente de Activaciones)
   const active = useMemo(
@@ -312,6 +401,32 @@ export function CompetitionView({
     [state.giftEvents, state.room],
   )
   const topMvp = useMemo(() => computeTopMvp(roomEvents), [roomEvents])
+
+  const iconActivationCounts = useMemo(
+    () => countDonorIconActivationsByParticipant(state.donorIconActivations, active),
+    [state.donorIconActivations, active],
+  )
+
+  const iconActivationsList = useMemo(() => {
+    const map = state.donorIconActivations ?? {}
+    return Object.entries(map)
+      .map(([donorKey, pId]) => {
+        const person = active.find((p) => p.id === pId)
+        if (!person) return null
+        const sampleEv = roomEvents.find((ev) => {
+          const k = ev.donor.trim().toLowerCase().replace(/^@+/, '')
+          return `@${k}` === donorKey
+        })
+        return {
+          donorKey,
+          donorLabel: sampleEv?.donorName?.trim() || donorKey,
+          participantId: person.id,
+          participantName: person.name,
+          giftName: person.gift,
+        }
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x))
+  }, [state.donorIconActivations, active, roomEvents])
 
   // Datos calculados para VS (evitando siempre que un participante se enfrente consigo mismo)
   const vsLeft = active.find((p) => p.id === state.vs.leftParticipantId) ?? active[0]
@@ -483,275 +598,396 @@ export function CompetitionView({
 
       <div className="competition-grid">
         <section className={`panel game-control game-${mode.toLowerCase().replaceAll(' ', '-')}`}>
-          {mode === 'VS' && (
-            <>
-              <EditableTimer
-                label={`TIEMPO DE RONDA · RONDA ${timer.round}`}
-                timer={timer}
-                variant="center"
-                onUpdateSeconds={(sec, alsoDef) => onUpdateTimerSeconds('VS', sec, alsoDef)}
-                onSaveDefaultDuration={(dur) => onUpdateDefaultDuration('VS', dur)}
-              />
+          {mode === 'VS' && (() => {
+            const vq = vsRosterQuery.trim().toLowerCase()
+            const filteredVsRoster = vq
+              ? active.filter(
+                  (p) =>
+                    p.name.toLowerCase().includes(vq) ||
+                    p.user.toLowerCase().includes(vq) ||
+                    (p.gift ?? '').toLowerCase().includes(vq),
+                )
+              : active
 
-              {/* Lista arrastrable de participantes para colocarlos en Competidor 1 o Competidor 2 */}
-              <div className="vs-roster-section">
-                <div className="vs-roster-head">
-                  <strong>Arrastra un participante hacia el bloque VS</strong>
-                  <span>También puedes arrastrar entre lados o usar los botones 1 / 2</span>
-                </div>
+            return (
+              <div className="vs-studio-stack">
+                {/* Bloque 1: Reloj y Duelo 1v1 en vivo */}
+                <section className="vs-studio-card">
+                  <div className="vs-studio-top-bar">
+                    <EditableTimer
+                      label={`TIEMPO DE DUELO · RONDA ${timer.round}`}
+                      timer={timer}
+                      variant="small"
+                      onUpdateSeconds={(sec, alsoDef) => onUpdateTimerSeconds('VS', sec, alsoDef)}
+                      onSaveDefaultDuration={(dur) => onUpdateDefaultDuration('VS', dur)}
+                    />
+                    <div className="vs-studio-top-actions">
+                      <Button
+                        icon="check"
+                        disabled={!isActive || timer.status === 'finished' || !vsLeft || !vsRight}
+                        onClick={() => onTimerControl('VS', 'finished')}
+                      >
+                        Finalizar y sumar win
+                      </Button>
+                      <Button
+                        tone="primary"
+                        icon="trophy"
+                        disabled={!isActive || !cfg.revanchaEnabled || !vsLeft || !vsRight}
+                        onClick={onVsRematch}
+                      >
+                        Revancha ({state.vs.revanchasCount})
+                      </Button>
+                    </div>
+                  </div>
 
-                {active.length === 0 ? (
-                  <p className="vs-empty-note">
-                    No hay participantes activos en esta sala. Agrega al menos 2 en Editar
-                    participantes.
-                  </p>
-                ) : (
-                  <div className="vs-roster-pool">
-                    {active.map((p) => {
-                      const inLeft = vsLeft?.id === p.id
-                      const inRight = vsRight?.id === p.id
-                      return (
-                        <div
-                          key={p.id}
-                          draggable
-                          onDragStart={(e) => handleVsDragStart(e, p.id, 'roster')}
-                          onDragEnd={handleVsDragEnd}
-                          className={`vs-drag-chip ${inLeft ? 'is-left' : ''} ${inRight ? 'is-right' : ''}`}
-                          title={`Arrastra a ${p.name} hacia Competidor 1 o Competidor 2`}
-                        >
-                          <Avatar person={p} size={30} />
-                          <div className="vs-drag-chip-meta">
-                            <strong>{p.name}</strong>
-                            <small>{p.score.toLocaleString('es-CO')} pts</small>
+                  <div className="vs-widget">
+                    <div
+                      className={`wins-stack vs-drop-slot ${dragOverSide === 'left' ? 'is-drag-over' : ''} ${dragInvalidSide === 'left' ? 'is-invalid-drop' : ''}`}
+                      onDragOver={(e) => handleVsDragOver(e, 'left')}
+                      onDragLeave={() => {
+                        setDragOverSide((s) => (s === 'left' ? null : s))
+                        setDragInvalidSide((s) => (s === 'left' ? null : s))
+                      }}
+                      onDrop={(e) => handleVsDrop(e, 'left')}
+                    >
+                      <span className="vs-slot-label">
+                        {dragInvalidSide === 'left'
+                          ? 'No puede enfrentarse consigo mismo'
+                          : dragOverSide === 'left'
+                            ? 'Soltar aquí · Competidor 1'
+                            : 'Competidor 1'}
+                      </span>
+                      {vsLeft ? (
+                        <>
+                          <button
+                            type="button"
+                            draggable
+                            onDragStart={(e) => handleVsDragStart(e, vsLeft.id, 'left')}
+                            onDragEnd={handleVsDragEnd}
+                            disabled={!isActive}
+                            className="person-adjust vs-draggable-card"
+                            onClick={() => onAdjust(vsLeft)}
+                            title={
+                              isActive
+                                ? 'Clic para ajustar puntos · arrastra al otro lado para intercambiar'
+                                : 'Activa VS para ajustar puntos'
+                            }
+                          >
+                            <WidgetPerson
+                              person={vsLeft}
+                              rank={vsMetrics.leader === 'left' ? 1 : 2}
+                              giftCatalog={state.giftCatalog}
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            className={`trigger-icon-pill ${iconActivationCounts[vsLeft.id] ? 'is-activated' : ''}`}
+                            onClick={() => setPickingGiftFor(vsLeft)}
+                            title={`Cambiar icono activador de ${vsLeft.name} (actual: ${vsLeft.gift})`}
+                          >
+                            <GiftBadgeIcon
+                              name={vsLeft.gift}
+                              iconUrl={resolveGiftIconUrl(
+                                vsLeft.gift,
+                                state.giftCatalog,
+                                vsLeft.giftIconUrl,
+                                undefined,
+                                remoteGifts,
+                              )}
+                              size={18}
+                            />
+                            <span>Activador: {vsLeft.gift}</span>
+                            {iconActivationCounts[vsLeft.id] ? (
+                              <em>⚡ {iconActivationCounts[vsLeft.id]}</em>
+                            ) : (
+                              <small>Cambiar</small>
+                            )}
+                          </button>
+                          <div className="vs-auto-wins-pill" title="Las victorias se cuentan automáticamente al cerrar cada duelo">
+                            <Icon name="trophy" size={12} />
+                            <strong>
+                              {vsLeft.wins} {vsLeft.wins === 1 ? 'win' : 'wins'}
+                            </strong>
+                            <span>
+                              · {Math.floor(vsLeft.wins / Math.max(1, cfg.extraLifeWinsThreshold))} vida extra
+                            </span>
                           </div>
-                          <div className="vs-chip-side-btns">
-                            <button
-                              type="button"
-                              className={inLeft ? 'active' : ''}
-                              disabled={inRight}
-                              onClick={() => assignVsWithValidation('left', p.id, 'roster')}
-                              title={
-                                inRight
-                                  ? 'Ya está en Competidor 2 — no puede enfrentarse consigo mismo'
-                                  : `Colocar a ${p.name} en Competidor 1`
-                              }
-                            >
-                              1
-                            </button>
-                            <button
-                              type="button"
-                              className={inRight ? 'active' : ''}
-                              disabled={inLeft}
-                              onClick={() => assignVsWithValidation('right', p.id, 'roster')}
-                              title={
-                                inLeft
-                                  ? 'Ya está en Competidor 1 — no puede enfrentarse consigo mismo'
-                                  : `Colocar a ${p.name} en Competidor 2`
-                              }
-                            >
-                              2
-                            </button>
-                          </div>
+                        </>
+                      ) : (
+                        <div className="vs-empty-slot">
+                          <Icon name="users" size={20} />
+                          <strong>Arrastra aquí</strong>
+                          <small>Competidor 1</small>
                         </div>
-                      )
-                    })}
-                  </div>
-                )}
+                      )}
+                    </div>
 
-                {vsNotice && (
-                  <div className="vs-self-warning" role="alert">
-                    <Icon name="warning" size={14} />
-                    <span>{vsNotice}</span>
-                  </div>
-                )}
-              </div>
-
-              <div className="vs-widget">
-                <div
-                  className={`wins-stack vs-drop-slot ${dragOverSide === 'left' ? 'is-drag-over' : ''} ${dragInvalidSide === 'left' ? 'is-invalid-drop' : ''}`}
-                  onDragOver={(e) => handleVsDragOver(e, 'left')}
-                  onDragLeave={() => {
-                    setDragOverSide((s) => (s === 'left' ? null : s))
-                    setDragInvalidSide((s) => (s === 'left' ? null : s))
-                  }}
-                  onDrop={(e) => handleVsDrop(e, 'left')}
-                >
-                  <span className="vs-slot-label">
-                    {dragInvalidSide === 'left'
-                      ? 'No puede enfrentarse consigo mismo'
-                      : dragOverSide === 'left'
-                        ? 'Soltar aquí · Competidor 1'
-                        : 'Competidor 1'}
-                  </span>
-                  {vsLeft ? (
-                    <>
+                    <div className="vs-center">
+                      <b>VS</b>
+                      <span>
+                        {vsMetrics.leftPercent}% <i /> {vsMetrics.rightPercent}%
+                      </span>
+                      <small>
+                        {vsMetrics.diff === 0
+                          ? 'Empate en puntos'
+                          : `Diferencia · ${vsMetrics.diff.toLocaleString('es-CO')} pts`}
+                      </small>
+                      <em>
+                        {mech.multiplierGiftProgress} / {mech.multiplierTargetGifts}
+                      </em>
                       <button
                         type="button"
-                        draggable
-                        onDragStart={(e) => handleVsDragStart(e, vsLeft.id, 'left')}
-                        onDragEnd={handleVsDragEnd}
-                        disabled={!isActive}
-                        className="person-adjust vs-draggable-card"
-                        onClick={() => onAdjust(vsLeft)}
-                        title={
-                          isActive
-                            ? 'Clic para ajustar puntos · arrastra al otro lado para intercambiar'
-                            : 'Activa VS para ajustar puntos'
-                        }
+                        className="vs-swap-btn"
+                        disabled={!vsLeft || !vsRight || vsLeft.id === vsRight.id}
+                        onClick={() => {
+                          setVsNotice(null)
+                          onSwapVsCompetitors()
+                        }}
+                        title="Intercambiar competidor 1 y competidor 2"
                       >
-                        <WidgetPerson person={vsLeft} rank={vsMetrics.leader === 'left' ? 1 : 2} />
+                        <Icon name="rotate" size={12} /> Intercambiar
                       </button>
-                      <span>
-                        {vsLeft.wins} {vsLeft.wins === 1 ? 'win' : 'wins'} ·{' '}
-                        {Math.floor(vsLeft.wins / Math.max(1, cfg.extraLifeWinsThreshold))} vida extra
+                    </div>
+
+                    <div
+                      className={`wins-stack vs-drop-slot ${dragOverSide === 'right' ? 'is-drag-over' : ''} ${dragInvalidSide === 'right' ? 'is-invalid-drop' : ''}`}
+                      onDragOver={(e) => handleVsDragOver(e, 'right')}
+                      onDragLeave={() => {
+                        setDragOverSide((s) => (s === 'right' ? null : s))
+                        setDragInvalidSide((s) => (s === 'right' ? null : s))
+                      }}
+                      onDrop={(e) => handleVsDrop(e, 'right')}
+                    >
+                      <span className="vs-slot-label">
+                        {dragInvalidSide === 'right'
+                          ? 'No puede enfrentarse consigo mismo'
+                          : dragOverSide === 'right'
+                            ? 'Soltar aquí · Competidor 2'
+                            : 'Competidor 2'}
                       </span>
-                      <div className="wins-mini-controls">
-                        <button type="button" onClick={() => onAdjustWins(vsLeft.id, -1)}>
-                          -1 win
-                        </button>
-                        <button type="button" onClick={() => onAdjustWins(vsLeft.id, 1)}>
-                          +1 win
-                        </button>
+                      {vsRight ? (
+                        <>
+                          <button
+                            type="button"
+                            draggable
+                            onDragStart={(e) => handleVsDragStart(e, vsRight.id, 'right')}
+                            onDragEnd={handleVsDragEnd}
+                            disabled={!isActive}
+                            className="person-adjust vs-draggable-card"
+                            onClick={() => onAdjust(vsRight)}
+                            title={
+                              isActive
+                                ? 'Clic para ajustar puntos · arrastra al otro lado para intercambiar'
+                                : 'Activa VS para ajustar puntos'
+                            }
+                          >
+                            <WidgetPerson
+                              person={vsRight}
+                              rank={vsMetrics.leader === 'right' ? 1 : 2}
+                              giftCatalog={state.giftCatalog}
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            className={`trigger-icon-pill ${iconActivationCounts[vsRight.id] ? 'is-activated' : ''}`}
+                            onClick={() => setPickingGiftFor(vsRight)}
+                            title={`Cambiar icono activador de ${vsRight.name} (actual: ${vsRight.gift})`}
+                          >
+                            <GiftBadgeIcon
+                              name={vsRight.gift}
+                              iconUrl={resolveGiftIconUrl(
+                                vsRight.gift,
+                                state.giftCatalog,
+                                vsRight.giftIconUrl,
+                                undefined,
+                                remoteGifts,
+                              )}
+                              size={18}
+                            />
+                            <span>Activador: {vsRight.gift}</span>
+                            {iconActivationCounts[vsRight.id] ? (
+                              <em>⚡ {iconActivationCounts[vsRight.id]}</em>
+                            ) : (
+                              <small>Cambiar</small>
+                            )}
+                          </button>
+                          <div className="vs-auto-wins-pill" title="Las victorias se cuentan automáticamente al cerrar cada duelo">
+                            <Icon name="trophy" size={12} />
+                            <strong>
+                              {vsRight.wins} {vsRight.wins === 1 ? 'win' : 'wins'}
+                            </strong>
+                            <span>
+                              · {Math.floor(vsRight.wins / Math.max(1, cfg.extraLifeWinsThreshold))} vida extra
+                            </span>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="vs-empty-slot">
+                          <Icon name="users" size={20} />
+                          <strong>Falta oponente</strong>
+                          <small>Agrega al menos 2 participantes activos</small>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="split-score">
+                    <span style={{ width: `${vsMetrics.leftPercent}%` }} />
+                    <i style={{ left: `${vsMetrics.leftPercent}%` }} />
+                  </div>
+
+                  <p className="vs-auto-note">
+                    Las <strong>wins</strong> se suman automáticamente al terminar el reloj, pulsar{' '}
+                    <strong>Finalizar y sumar win</strong> o iniciar una <strong>Revancha</strong>.{' '}
+                    Vida extra cada {cfg.extraLifeWinsThreshold} wins.
+                  </p>
+                </section>
+
+                {/* Bloque 2: Elegir competidores (buscador + arrastre) */}
+                <section className="vs-roster-section">
+                  <div className="vs-roster-head">
+                    <div>
+                      <strong>Elige competidores ({filteredVsRoster.length})</strong>
+                      <span>Arrastra hacia Competidor 1 o 2, o pulsa los botones «1» / «2»</span>
+                    </div>
+                    <div className="vs-roster-tools">
+                      <div className="search compact">
+                        <Icon name="search" size={14} />
+                        <input
+                          value={vsRosterQuery}
+                          onChange={(e) => setVsRosterQuery(e.target.value)}
+                          placeholder="Buscar participante…"
+                        />
                       </div>
-                    </>
+                      <Button icon="gift" onClick={() => setShowAllIconsBrowser(true)}>
+                        Iconos activadores
+                      </Button>
+                    </div>
+                  </div>
+
+                  {filteredVsRoster.length === 0 ? (
+                    <p className="vs-empty-note">
+                      {active.length === 0
+                        ? 'No hay participantes activos en esta sala. Agrega al menos 2 en Editar participantes.'
+                        : 'No hay coincidencias con tu búsqueda.'}
+                    </p>
                   ) : (
-                    <div className="vs-empty-slot">
-                      <Icon name="users" size={20} />
-                      <strong>Arrastra aquí</strong>
-                      <small>Competidor 1</small>
+                    <div className="vs-roster-pool">
+                      {filteredVsRoster.map((p) => {
+                        const inLeft = vsLeft?.id === p.id
+                        const inRight = vsRight?.id === p.id
+                        const giftIconUrl = resolveGiftIconUrl(
+                          p.gift,
+                          state.giftCatalog,
+                          p.giftIconUrl,
+                          undefined,
+                          remoteGifts,
+                        )
+                        return (
+                          <div
+                            key={p.id}
+                            draggable
+                            onDragStart={(e) => handleVsDragStart(e, p.id, 'roster')}
+                            onDragEnd={handleVsDragEnd}
+                            className={`vs-drag-chip ${inLeft ? 'is-left' : ''} ${inRight ? 'is-right' : ''}`}
+                            title={`Arrastra a ${p.name} hacia Competidor 1 o Competidor 2`}
+                          >
+                            <Avatar person={p} size={30} />
+                            <div className="vs-drag-chip-meta">
+                              <strong>{p.name}</strong>
+                              <small>
+                                {p.score.toLocaleString('es-CO')} pts · {p.wins}w
+                              </small>
+                            </div>
+                            <button
+                              type="button"
+                              className={`trigger-icon-chip ${iconActivationCounts[p.id] ? 'is-activated' : ''}`}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                setPickingGiftFor(p)
+                              }}
+                              title={`Icono activador: ${p.gift} — clic para cambiar`}
+                            >
+                              <GiftBadgeIcon name={p.gift} iconUrl={giftIconUrl} size={18} />
+                            </button>
+                            <div className="vs-chip-side-btns">
+                              <button
+                                type="button"
+                                className={inLeft ? 'active' : ''}
+                                disabled={inRight}
+                                onClick={() => assignVsWithValidation('left', p.id, 'roster')}
+                                title={
+                                  inRight
+                                    ? 'Ya está en Competidor 2'
+                                    : `Colocar a ${p.name} en Competidor 1`
+                                }
+                              >
+                                1
+                              </button>
+                              <button
+                                type="button"
+                                className={inRight ? 'active' : ''}
+                                disabled={inLeft}
+                                onClick={() => assignVsWithValidation('right', p.id, 'roster')}
+                                title={
+                                  inLeft
+                                    ? 'Ya está en Competidor 1'
+                                    : `Colocar a ${p.name} en Competidor 2`
+                                }
+                              >
+                                2
+                              </button>
+                            </div>
+                          </div>
+                        )
+                      })}
                     </div>
                   )}
-                </div>
 
-                <div className="vs-center">
-                  <b>VS</b>
-                  <span>
-                    {vsMetrics.leftPercent}% <i /> {vsMetrics.rightPercent}%
-                  </span>
-                  <small>
-                    {vsMetrics.diff === 0
-                      ? 'Empate en puntos'
-                      : `Diferencia · ${vsMetrics.diff.toLocaleString('es-CO')} pts`}
-                  </small>
-                  <em>
-                    {mech.multiplierGiftProgress} / {mech.multiplierTargetGifts}
-                  </em>
-                  <button
-                    type="button"
-                    className="vs-swap-btn"
-                    disabled={!vsLeft || !vsRight || vsLeft.id === vsRight.id}
-                    onClick={() => {
-                      setVsNotice(null)
-                      onSwapVsCompetitors()
-                    }}
-                    title="Intercambiar competidor 1 y competidor 2"
-                  >
-                    <Icon name="rotate" size={12} /> Intercambiar
-                  </button>
-                </div>
-
-                <div
-                  className={`wins-stack vs-drop-slot ${dragOverSide === 'right' ? 'is-drag-over' : ''} ${dragInvalidSide === 'right' ? 'is-invalid-drop' : ''}`}
-                  onDragOver={(e) => handleVsDragOver(e, 'right')}
-                  onDragLeave={() => {
-                    setDragOverSide((s) => (s === 'right' ? null : s))
-                    setDragInvalidSide((s) => (s === 'right' ? null : s))
-                  }}
-                  onDrop={(e) => handleVsDrop(e, 'right')}
-                >
-                  <span className="vs-slot-label">
-                    {dragInvalidSide === 'right'
-                      ? 'No puede enfrentarse consigo mismo'
-                      : dragOverSide === 'right'
-                        ? 'Soltar aquí · Competidor 2'
-                        : 'Competidor 2'}
-                  </span>
-                  {vsRight ? (
-                    <>
-                      <button
-                        type="button"
-                        draggable
-                        onDragStart={(e) => handleVsDragStart(e, vsRight.id, 'right')}
-                        onDragEnd={handleVsDragEnd}
-                        disabled={!isActive}
-                        className="person-adjust vs-draggable-card"
-                        onClick={() => onAdjust(vsRight)}
-                        title={
-                          isActive
-                            ? 'Clic para ajustar puntos · arrastra al otro lado para intercambiar'
-                            : 'Activa VS para ajustar puntos'
-                        }
-                      >
-                        <WidgetPerson person={vsRight} rank={vsMetrics.leader === 'right' ? 1 : 2} />
-                      </button>
-                      <span>
-                        {vsRight.wins} {vsRight.wins === 1 ? 'win' : 'wins'} ·{' '}
-                        {Math.floor(vsRight.wins / Math.max(1, cfg.extraLifeWinsThreshold))} vida extra
-                      </span>
-                      <div className="wins-mini-controls">
-                        <button type="button" onClick={() => onAdjustWins(vsRight.id, -1)}>
-                          -1 win
-                        </button>
-                        <button type="button" onClick={() => onAdjustWins(vsRight.id, 1)}>
-                          +1 win
-                        </button>
-                      </div>
-                    </>
-                  ) : (
-                    <div className="vs-empty-slot">
-                      <Icon name="users" size={20} />
-                      <strong>Falta oponente</strong>
-                      <small>Agrega al menos 2 participantes activos</small>
+                  {vsNotice && (
+                    <div className="vs-self-warning" role="alert">
+                      <Icon name="warning" size={14} />
+                      <span>{vsNotice}</span>
                     </div>
                   )}
-                </div>
+                </section>
+
+                <DonorIconActivationsStrip
+                  items={iconActivationsList.filter(
+                    (item) => item.participantId === vsLeft?.id || item.participantId === vsRight?.id,
+                  )}
+                  isActive={isActive}
+                  onClear={onClearDonorIconActivation}
+                />
+
+                <GameControls
+                  event="VS"
+                  isActive={isActive}
+                  status={timer.status}
+                  mech={mech}
+                  onTimerControl={onTimerControl}
+                  onResetEventScores={onResetEventScores}
+                  onToggleFog={onToggleFog}
+                  onToggleFreeze={onToggleFreeze}
+                  onActivateMultiplier={onActivateMultiplier}
+                />
+
+                <LiveGiftsMiniPanel
+                  state={state}
+                  modeLabel="VS"
+                  isActive={isActive}
+                  priorityParticipantIds={[vsLeft?.id, vsRight?.id].filter(
+                    (id): id is number => Boolean(id),
+                  )}
+                  remoteGifts={remoteGifts}
+                  onAssignGift={onAssignGift}
+                  onAutoAssignRoomGifts={onAutoAssignRoomGifts}
+                  onLinkAllFromDonor={onLinkAllFromDonor}
+                  onRemoveDonorRule={onRemoveDonorRule}
+                />
               </div>
-
-              <div className="split-score">
-                <span style={{ width: `${vsMetrics.leftPercent}%` }} />
-                <i style={{ left: `${vsMetrics.leftPercent}%` }} />
-              </div>
-
-              <div className="revancha-row">
-                <Button
-                  icon="trophy"
-                  disabled={!isActive || !cfg.revanchaEnabled || !vsLeft || !vsRight}
-                  onClick={onVsRematch}
-                >
-                  Revancha ({state.vs.revanchasCount})
-                </Button>
-                <span>
-                  Vida extra al alcanzar {cfg.extraLifeWinsThreshold} wins · clic en cada tarjeta para ajustar puntos
-                </span>
-              </div>
-
-              <GameControls
-                event="VS"
-                isActive={isActive}
-                status={timer.status}
-                mech={mech}
-                onTimerControl={onTimerControl}
-                onResetEventScores={onResetEventScores}
-                onToggleFog={onToggleFog}
-                onToggleFreeze={onToggleFreeze}
-                onActivateMultiplier={onActivateMultiplier}
-              />
-
-              <LiveGiftsMiniPanel
-                state={state}
-                modeLabel="VS"
-                isActive={isActive}
-                priorityParticipantIds={[vsLeft?.id, vsRight?.id].filter(
-                  (id): id is number => Boolean(id),
-                )}
-                remoteGifts={remoteGifts}
-                onAssignGift={onAssignGift}
-                onAutoAssignRoomGifts={onAutoAssignRoomGifts}
-                onLinkAllFromDonor={onLinkAllFromDonor}
-                onRemoveDonorRule={onRemoveDonorRule}
-              />
-            </>
-          )}
+            )
+          })()}
 
           {mode === 'Multi PK' && (() => {
             const multiPk = resolveMultiPkParticipants({
@@ -874,6 +1110,9 @@ export function CompetitionView({
                     <Button onClick={onClearMultiPkSlots} disabled={multiPk.assigned.length === 0}>
                       Limpiar
                     </Button>
+                    <Button icon="gift" onClick={() => setShowAllIconsBrowser(true)}>
+                      Iconos
+                    </Button>
                   </div>
                 </div>
 
@@ -911,6 +1150,27 @@ export function CompetitionView({
                             <strong>{p.name}</strong>
                             <small>{p.score.toLocaleString('es-CO')} pts</small>
                           </div>
+                          <button
+                            type="button"
+                            className={`trigger-icon-chip ${iconActivationCounts[p.id] ? 'is-activated' : ''}`}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setPickingGiftFor(p)
+                            }}
+                            title={`Icono activador: ${p.gift} — clic para cambiar`}
+                          >
+                            <GiftBadgeIcon
+                              name={p.gift}
+                              iconUrl={resolveGiftIconUrl(
+                                p.gift,
+                                state.giftCatalog,
+                                p.giftIconUrl,
+                                undefined,
+                                remoteGifts,
+                              )}
+                              size={16}
+                            />
+                          </button>
                           {isAssigned ? (
                             <button
                               type="button"
@@ -1048,6 +1308,31 @@ export function CompetitionView({
                               </div>
                             </button>
 
+                            <button
+                              type="button"
+                              className={`trigger-icon-pill is-compact ${iconActivationCounts[person.id] ? 'is-activated' : ''}`}
+                              onClick={() => setPickingGiftFor(person)}
+                              title={`Cambiar icono activador de ${person.name} (actual: ${person.gift})`}
+                            >
+                              <GiftBadgeIcon
+                                name={person.gift}
+                                iconUrl={resolveGiftIconUrl(
+                                  person.gift,
+                                  state.giftCatalog,
+                                  person.giftIconUrl,
+                                  undefined,
+                                  remoteGifts,
+                                )}
+                                size={15}
+                              />
+                              <span>{person.gift}</span>
+                              {iconActivationCounts[person.id] ? (
+                                <em>⚡ {iconActivationCounts[person.id]}</em>
+                              ) : (
+                                <small>Icono</small>
+                              )}
+                            </button>
+
                             <div className="multipk-wins-stepper">
                               <span title="Partidas ganadas">
                                 <Icon name="trophy" size={12} /> {person.wins}{' '}
@@ -1103,6 +1388,14 @@ export function CompetitionView({
                     })}
                   </div>
                 )}
+
+                <DonorIconActivationsStrip
+                  items={iconActivationsList.filter((item) =>
+                    multiPk.assigned.some((p) => p.id === item.participantId),
+                  )}
+                  isActive={isActive}
+                  onClear={onClearDonorIconActivation}
+                />
               </section>
 
               {/* 4. Controles de ronda y efectos OBS */}
@@ -1134,345 +1427,729 @@ export function CompetitionView({
             )
           })()}
 
-          {mode === 'Equipos' && (
-            <>
-              <div className="team-top-bar">
-                <div className="team-scorebar">
-                  {teamsData.map((t, idx) => {
-                    const pct =
-                      teamsGrandTotal > 0
-                        ? Math.round((t.score / teamsGrandTotal) * 100)
-                        : Math.round(100 / teamsData.length)
-                    const bg = idx === 0 ? '#db2777' : idx === 1 ? '#2563eb' : '#7c3aed'
-                    const shortLabel = t.label.replace(/^Equipo\s+/i, '') || t.label
-                    return (
-                      <span key={t.id} style={{ width: `${Math.max(15, pct)}%`, background: bg }}>
-                        {shortLabel} · {pct}%
-                      </span>
-                    )
-                  })}
-                </div>
-                <EditableTimer
-                  label="TIEMPO DE RONDA"
-                  timer={timer}
-                  variant="small"
-                  onUpdateSeconds={(sec, alsoDef) => onUpdateTimerSeconds('Equipos', sec, alsoDef)}
-                  onSaveDefaultDuration={(dur) => onUpdateDefaultDuration('Equipos', dur)}
-                />
-              </div>
+          {mode === 'Equipos' && (() => {
+            const tq = teamRosterQuery.trim().toLowerCase()
+            const filteredTeamRoster = tq
+              ? active.filter(
+                  (p) => p.name.toLowerCase().includes(tq) || p.user.toLowerCase().includes(tq),
+                )
+              : active
 
-              <div className="team-controls-inline">
-                <span>Equipos activos:</span>
-                <button
-                  type="button"
-                  className={cfg.teamCount === 2 ? 'active' : ''}
-                  onClick={() => onUpdateConfig('Equipos', { teamCount: 2 })}
-                >
-                  2 equipos
-                </button>
-                <button
-                  type="button"
-                  className={cfg.teamCount === 3 ? 'active' : ''}
-                  onClick={() => onUpdateConfig('Equipos', { teamCount: 3 })}
-                >
-                  3 equipos
-                </button>
-                <small>Edita los nombres de cada grupo arriba o mueve miembros con Cambiar equipo</small>
-              </div>
+            const handleTeamDragStart = (e: React.DragEvent, participantId: number) => {
+              teamDragParticipantRef.current = participantId
+              e.dataTransfer.setData('text/plain', String(participantId))
+              e.dataTransfer.effectAllowed = 'move'
+            }
+            const handleTeamDrop = (e: React.DragEvent, targetTeamId: TeamId) => {
+              e.preventDefault()
+              const raw = teamDragParticipantRef.current ?? Number(e.dataTransfer.getData('text/plain'))
+              teamDragParticipantRef.current = null
+              setTeamDragOverId(null)
+              if (raw && Number.isFinite(raw)) {
+                onAssignTeam(raw, targetTeamId)
+              }
+            }
 
-              <div className="team-grid" style={{ gridTemplateColumns: `repeat(${teamsData.length}, 1fr)` }}>
-                {teamsData.map((team, index) => (
-                  <div className={`team-card team-${index}`} key={team.id}>
-                    <h3>
-                      <Icon name="shield" size={13} />
-                      <input
-                        className="team-name-input"
-                        value={cfg.teamNames?.[team.id] ?? team.label}
-                        placeholder={DEFAULT_TEAM_NAMES[team.id]}
-                        aria-label={`Nombre del grupo ${index + 1}`}
-                        onChange={(e) =>
-                          onUpdateConfig('Equipos', {
-                            teamNames: {
-                              ...teamNames,
-                              [team.id]: e.target.value,
-                            },
-                          })
-                        }
-                        onBlur={(e) => {
-                          if (!e.target.value.trim()) {
-                            onUpdateConfig('Equipos', {
-                              teamNames: {
-                                ...teamNames,
-                                [team.id]: DEFAULT_TEAM_NAMES[team.id],
-                              },
-                            })
-                          }
-                        }}
-                      />
-                      <span>{team.wins} wins</span>
-                      <b>{team.score.toLocaleString('es-CO')} pts</b>
-                    </h3>
-                    <div>
-                      {team.members.map((p) => (
-                        <div className="team-member-box" key={p.id}>
-                          <button
-                            type="button"
-                            className="person-adjust"
-                            onClick={() => onAdjust(p)}
-                          >
-                            <WidgetPerson person={p} />
-                          </button>
-                          <div className="team-member-actions">
-                            <button type="button" onClick={() => onCycleTeam(p.id)}>
-                              Cambiar equipo
-                            </button>
-                            <button type="button" onClick={() => onAdjustWins(p.id, 1)}>
-                              +1 win
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <GameControls
-                event="Equipos"
-                isActive={isActive}
-                status={timer.status}
-                mech={mech}
-                onTimerControl={onTimerControl}
-                onResetEventScores={onResetEventScores}
-                onToggleFog={onToggleFog}
-                onToggleFreeze={onToggleFreeze}
-                onActivateMultiplier={onActivateMultiplier}
-              />
-            </>
-          )}
-
-          {mode === 'Metas' && (
-            <>
-              <div className="goal-mode">
-                <button
-                  type="button"
-                  className={state.goals.mode === 'libre' ? 'active' : ''}
-                  onClick={() => onUpdateGoals({ mode: 'libre' })}
-                >
-                  Libre · 5k / 7k / 10k / 25k
-                </button>
-                <button
-                  type="button"
-                  className={state.goals.mode === 'escenario' ? 'active' : ''}
-                  onClick={() => onUpdateGoals({ mode: 'escenario' })}
-                >
-                  Escenario · Lv1 → Lv2 → Lv3 → Fevertime ∞
-                </button>
-              </div>
-
-              {state.goals.mode === 'libre' && (
-                <div className="goal-presets-bar">
-                  {[5000, 7000, 10000, 25000].map((val) => (
-                    <button
-                      type="button"
-                      key={val}
-                      className={state.goals.libreTarget === val ? 'active' : ''}
-                      onClick={() => {
-                        onUpdateGoals({ libreTarget: val })
-                        setCustomGoalInput(String(val))
-                      }}
-                    >
-                      {(val / 1000).toFixed(0)}k
-                    </button>
-                  ))}
-                  <div className="custom-goal-input">
-                    <input
-                      type="number"
-                      min={100}
-                      value={customGoalInput}
-                      onChange={(e) => setCustomGoalInput(e.target.value)}
-                      placeholder="Meta manual"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const parsed = Math.max(100, Number(customGoalInput) || 5000)
-                        onUpdateGoals({ libreTarget: parsed })
-                      }}
-                    >
-                      Fijar meta
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              <div className="vs-roster-section goal-roster-section">
-                <div className="vs-roster-head">
-                  <strong>Arrastra a la participante que le toca hacia Representante</strong>
-                  <span>También puedes hacer clic directo sobre una participante para asignarla</span>
-                </div>
-                {active.length === 0 ? (
-                  <p className="vs-empty-note">
-                    No hay participantes activos. Habilita participantes para asignarlos a Metas.
-                  </p>
-                ) : (
-                  <div className="vs-roster-pool">
-                    {active.map((p) => {
-                      const isRep = goalRep?.id === p.id
+            return (
+              <div className="teams-studio-stack">
+                {/* Paso 1: Marcador global + reloj + cantidad de equipos */}
+                <section className="team-top-bar">
+                  <div className="team-scorebar">
+                    {teamsData.map((t, idx) => {
+                      const pct =
+                        teamsGrandTotal > 0
+                          ? Math.round((t.score / teamsGrandTotal) * 100)
+                          : Math.round(100 / teamsData.length)
+                      const bg = idx === 0 ? '#db2777' : idx === 1 ? '#2563eb' : '#7c3aed'
+                      const shortLabel = t.label.replace(/^Equipo\s+/i, '') || t.label
                       return (
-                        <button
-                          type="button"
-                          key={p.id}
-                          draggable
-                          onDragStart={(e) => {
-                            goalDragParticipantRef.current = p.id
-                            e.dataTransfer.effectAllowed = 'move'
-                            e.dataTransfer.setData('text/plain', String(p.id))
-                          }}
-                          onDragEnd={() => {
-                            goalDragParticipantRef.current = null
-                            setGoalDragOver(false)
-                          }}
-                          onClick={() => onUpdateGoals({ representativeId: p.id })}
-                          className={`vs-drag-chip goal-drag-chip ${isRep ? 'is-left' : ''}`}
-                          title={`Arrastrar o hacer clic para asignar a ${p.name} en Metas`}
-                        >
-                          <Avatar person={p} size={28} />
-                          <div className="vs-drag-chip-meta">
-                            <strong>{p.name}</strong>
-                            <small>{p.score.toLocaleString('es-CO')} pts</small>
-                          </div>
-                          {isRep && <em className="goal-rep-badge">En turno</em>}
-                        </button>
+                        <span key={t.id} style={{ width: `${Math.max(15, pct)}%`, background: bg }}>
+                          {shortLabel} · {pct}%
+                        </span>
                       )
                     })}
                   </div>
-                )}
-              </div>
+                  <EditableTimer
+                    label="TIEMPO DE RONDA"
+                    timer={timer}
+                    variant="small"
+                    onUpdateSeconds={(sec, alsoDef) => onUpdateTimerSeconds('Equipos', sec, alsoDef)}
+                    onSaveDefaultDuration={(dur) => onUpdateDefaultDuration('Equipos', dur)}
+                  />
+                </section>
 
-              <div className="goal-layout">
+                <div className="team-controls-inline">
+                  <span>Equipos activos:</span>
+                  <button
+                    type="button"
+                    className={cfg.teamCount === 2 ? 'active' : ''}
+                    onClick={() => onUpdateConfig('Equipos', { teamCount: 2 })}
+                  >
+                    2 equipos
+                  </button>
+                  <button
+                    type="button"
+                    className={cfg.teamCount === 3 ? 'active' : ''}
+                    onClick={() => onUpdateConfig('Equipos', { teamCount: 3 })}
+                  >
+                    3 equipos
+                  </button>
+                  <small>Arrastra participantes desde la bandeja o entre columnas para armar los equipos aquí mismo</small>
+                </div>
+
+                {/* Paso 2: Bandeja de todos los participantes para arrastrar a un equipo */}
+                <section className="teams-roster-tray">
+                  <div className="teams-roster-head">
+                    <div>
+                      <strong>Participantes disponibles ({filteredTeamRoster.length})</strong>
+                      <span>Arrastra cualquier tarjeta hacia la columna de su equipo</span>
+                    </div>
+                    <div className="search compact">
+                      <Icon name="search" size={14} />
+                      <input
+                        value={teamRosterQuery}
+                        onChange={(e) => setTeamRosterQuery(e.target.value)}
+                        placeholder="Buscar participante…"
+                      />
+                    </div>
+                  </div>
+                  <div className="teams-roster-chips">
+                    {filteredTeamRoster.map((p) => {
+                      const currentTeamIdx = teamsData.findIndex((t) => t.id === p.teamId)
+                      return (
+                        <div
+                          key={p.id}
+                          draggable
+                          onDragStart={(e) => handleTeamDragStart(e, p.id)}
+                          onDragEnd={() => {
+                            teamDragParticipantRef.current = null
+                            setTeamDragOverId(null)
+                          }}
+                          className={`team-drag-chip team-dot-${currentTeamIdx >= 0 ? currentTeamIdx : 0}`}
+                          title={`Arrastra a ${p.name} hacia un equipo`}
+                        >
+                          <Avatar person={p} size={26} />
+                          <div className="team-drag-chip-copy">
+                            <strong>{p.name}</strong>
+                            <small>{p.score.toLocaleString('es-CO')} pts</small>
+                          </div>
+                          <i className={`team-origin-dot team-bg-${currentTeamIdx >= 0 ? currentTeamIdx : 0}`} />
+                        </div>
+                      )
+                    })}
+                  </div>
+                </section>
+
+                {/* Paso 3: Columnas de equipo (zonas Drag & Drop) */}
                 <div
-                  className={`goal-person goal-drop-zone ${goalDragOver ? 'is-drag-over' : ''}`}
-                  onDragOver={(e) => {
-                    e.preventDefault()
-                    e.dataTransfer.dropEffect = 'move'
-                    setGoalDragOver(true)
-                  }}
-                  onDragLeave={() => setGoalDragOver(false)}
-                  onDrop={(e) => {
-                    e.preventDefault()
-                    setGoalDragOver(false)
-                    let droppedId = goalDragParticipantRef.current
-                    if (!droppedId) {
-                      const raw = Number(e.dataTransfer.getData('text/plain'))
-                      if (Number.isFinite(raw) && raw > 0) droppedId = raw
-                    }
-                    goalDragParticipantRef.current = null
-                    if (droppedId) {
-                      onUpdateGoals({ representativeId: droppedId })
-                    }
-                  }}
+                  className="team-grid teams-dnd-grid"
+                  style={{ gridTemplateColumns: `repeat(${teamsData.length}, minmax(0, 1fr))` }}
                 >
-                  <span>{goalDragOver ? 'SOLTAR PARTICIPANTE AQUÍ' : 'REPRESENTANTE'}</span>
-                  {goalRep && (
+                  {teamsData.map((team, index) => (
+                    <div
+                      className={`team-card team-${index} ${teamDragOverId === team.id ? 'is-drag-over' : ''}`}
+                      key={team.id}
+                      onDragOver={(e) => {
+                        e.preventDefault()
+                        e.dataTransfer.dropEffect = 'move'
+                        if (teamDragOverId !== team.id) setTeamDragOverId(team.id)
+                      }}
+                      onDragLeave={(e) => {
+                        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                          setTeamDragOverId((curr) => (curr === team.id ? null : curr))
+                        }
+                      }}
+                      onDrop={(e) => handleTeamDrop(e, team.id)}
+                    >
+                      <h3 className="team-card-header">
+                        <Icon name="shield" size={14} />
+                        <input
+                          className="team-name-input"
+                          value={cfg.teamNames?.[team.id] ?? team.label}
+                          placeholder={DEFAULT_TEAM_NAMES[team.id]}
+                          aria-label={`Nombre del grupo ${index + 1}`}
+                          onChange={(e) =>
+                            onUpdateConfig('Equipos', {
+                              teamNames: {
+                                ...teamNames,
+                                [team.id]: e.target.value,
+                              },
+                            })
+                          }
+                          onBlur={(e) => {
+                            if (!e.target.value.trim()) {
+                              onUpdateConfig('Equipos', {
+                                teamNames: {
+                                  ...teamNames,
+                                  [team.id]: DEFAULT_TEAM_NAMES[team.id],
+                                },
+                              })
+                            }
+                          }}
+                        />
+                        <span className="team-member-count">{team.members.length}</span>
+                        <b>{team.score.toLocaleString('es-CO')} pts</b>
+                      </h3>
+
+                      <div className="team-drop-hint">
+                        {teamDragOverId === team.id
+                          ? `Soltar aquí para unir a ${team.label}`
+                          : `${team.wins} wins acumuladas · Arrastra aquí`}
+                      </div>
+
+                      <div className="team-members-list">
+                        {team.members.length === 0 ? (
+                          <div className="team-empty-drop">
+                            <Icon name="users" size={18} />
+                            <span>Suelta participantes aquí</span>
+                          </div>
+                        ) : (
+                          team.members.map((p) => (
+                            <div
+                              className="team-member-box is-draggable"
+                              key={p.id}
+                              draggable
+                              onDragStart={(e) => handleTeamDragStart(e, p.id)}
+                              onDragEnd={() => {
+                                teamDragParticipantRef.current = null
+                                setTeamDragOverId(null)
+                              }}
+                            >
+                              <button
+                                type="button"
+                                className="person-adjust"
+                                onClick={() => onAdjust(p)}
+                                title={`Clic para ajustar puntos · arrastra a otro equipo`}
+                              >
+                                <WidgetPerson person={p} />
+                              </button>
+                              <div className="team-member-actions">
+                                <button
+                                  type="button"
+                                  className={`trigger-icon-chip ${iconActivationCounts[p.id] ? 'is-activated' : ''}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    setPickingGiftFor(p)
+                                  }}
+                                  title={`Icono activador: ${p.gift} — clic para cambiar`}
+                                >
+                                  <GiftBadgeIcon
+                                    name={p.gift}
+                                    iconUrl={resolveGiftIconUrl(
+                                      p.gift,
+                                      state.giftCatalog,
+                                      p.giftIconUrl,
+                                      undefined,
+                                      remoteGifts,
+                                    )}
+                                    size={18}
+                                  />
+                                </button>
+                                <div className="team-quick-move">
+                                  {teamsData.map((dest, destIdx) => (
+                                    <button
+                                      key={dest.id}
+                                      type="button"
+                                      disabled={dest.id === team.id}
+                                      className={`team-move-pill team-bg-${destIdx} ${dest.id === team.id ? 'is-here' : ''}`}
+                                      onClick={() => onAssignTeam(p.id, dest.id)}
+                                      title={`Mover a ${dest.label}`}
+                                    >
+                                      {(dest.label.replace(/^Equipo\s+/i, '') || dest.label).slice(0, 1).toUpperCase()}
+                                    </button>
+                                  ))}
+                                </div>
+                                <span className="team-member-wins-auto">
+                                  {p.wins} {p.wins === 1 ? 'win' : 'wins'}
+                                </span>
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <GameControls
+                  event="Equipos"
+                  isActive={isActive}
+                  status={timer.status}
+                  mech={mech}
+                  onTimerControl={onTimerControl}
+                  onResetEventScores={onResetEventScores}
+                  onToggleFog={onToggleFog}
+                  onToggleFreeze={onToggleFreeze}
+                  onActivateMultiplier={onActivateMultiplier}
+                />
+              </div>
+            )
+          })()}
+
+          {mode === 'Metas' && (() => {
+            const isCollecting = isActive && !state.collectionPaused && (timer.status === 'running' || timer.status === 'finished')
+            const goalWon = goalProgress.completed || goalProgress.isFevertime
+            const goalMissed = timer.status === 'finished' && !goalWon
+            const q = goalRosterQuery.trim().toLowerCase()
+            const filteredRoster = q
+              ? active.filter(
+                  (p) =>
+                    p.name.toLowerCase().includes(q) ||
+                    p.user.toLowerCase().includes(q),
+                )
+              : active
+
+            return (
+              <div className="goal-studio">
+                {/* Paso 1: Modo y objetivo */}
+                <section className="goal-studio-card">
+                  <div className="goal-step-head">
+                    <div className="goal-step-title">
+                      <span className="goal-step-badge">1</span>
+                      <div>
+                        <strong>Configura el tipo y valor de la meta</strong>
+                        <small>El reloj es fijo y la meta inicia en 0 pts al pulsar Iniciar</small>
+                      </div>
+                    </div>
+                    <div className="appearance-picker">
+                      <span>Estilo OBS</span>
+                      {(['Coronas', 'Minimalista', 'Cristal'] as WidgetStyle[]).map((style) => (
+                        <button
+                          type="button"
+                          key={style}
+                          className={obsCfg.style === style ? 'active' : ''}
+                          onClick={() => onSetWidgetStyle('Metas', style)}
+                        >
+                          {style}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="goal-mode">
                     <button
                       type="button"
-                      className="person-adjust"
-                      onClick={() => onAdjust(goalRep)}
+                      className={state.goals.mode === 'libre' ? 'active' : ''}
+                      onClick={() => onUpdateGoals({ mode: 'libre' })}
                     >
-                      <Avatar person={goalRep} size={82} />
+                      Libre · 5k / 7k / 10k / 25k
                     </button>
+                    <button
+                      type="button"
+                      className={state.goals.mode === 'escenario' ? 'active' : ''}
+                      onClick={() => onUpdateGoals({ mode: 'escenario' })}
+                    >
+                      Escenario · Lv1 → Lv2 → Lv3 → Fevertime ∞
+                    </button>
+                  </div>
+
+                  {state.goals.mode === 'libre' ? (
+                    <div className="goal-presets-bar">
+                      {[5000, 7000, 10000, 25000].map((val) => (
+                        <button
+                          type="button"
+                          key={val}
+                          className={state.goals.libreTarget === val ? 'active' : ''}
+                          onClick={() => {
+                            onUpdateGoals({ libreTarget: val })
+                            setCustomGoalInput(String(val))
+                          }}
+                        >
+                          {(val / 1000).toFixed(0)}k
+                        </button>
+                      ))}
+                      <div className="custom-goal-input">
+                        <input
+                          type="number"
+                          min={100}
+                          value={customGoalInput}
+                          onChange={(e) => setCustomGoalInput(e.target.value)}
+                          placeholder="Meta manual"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const parsed = Math.max(100, Number(customGoalInput) || 5000)
+                            onUpdateGoals({ libreTarget: parsed })
+                          }}
+                        >
+                          Fijar meta
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="goal-scenario-levels" aria-label="Metas por nivel">
+                        {([0, 1, 2] as const).map((idx) => {
+                          const lv1 = Math.max(100, cfg.scenarioLevels[0] || 1000)
+                          const lv2 = Math.max(100, cfg.scenarioLevels[1] || 2000)
+                          const lv3 = Math.max(100, cfg.scenarioLevels[2] || 5000)
+                          const cumulative =
+                            idx === 0 ? lv1 : idx === 1 ? lv1 + lv2 : lv1 + lv2 + lv3
+                          const isCurrent = state.goals.scenarioLevel === idx + 1
+                          const isDone = state.goals.scenarioLevel > idx + 1
+                          return (
+                            <label
+                              key={idx}
+                              className={`goal-level-field ${isCurrent ? 'is-current' : ''} ${isDone ? 'is-done' : ''}`}
+                            >
+                              <span>
+                                LV{idx + 1} · acum. {cumulative.toLocaleString('es-CO')}
+                              </span>
+                              <input
+                                type="number"
+                                min={100}
+                                step={100}
+                                value={cfg.scenarioLevels[idx]}
+                                onChange={(e) => {
+                                  const nextVal = Math.max(100, Number(e.target.value) || 100)
+                                  const nextLevels: [number, number, number] = [
+                                    ...cfg.scenarioLevels,
+                                  ] as [number, number, number]
+                                  nextLevels[idx] = nextVal
+                                  onUpdateConfig('Metas', { scenarioLevels: nextLevels })
+                                }}
+                              />
+                            </label>
+                          )
+                        })}
+                      </div>
+
+                      <div className="goal-extra-time">
+                        <span>Tiempo extra al completar nivel:</span>
+                        {[15, 30, 60].map((sec) => (
+                          <button
+                            type="button"
+                            key={sec}
+                            className={cfg.extraTimeSeconds === sec ? 'active' : ''}
+                            onClick={() => onUpdateConfig('Metas', { extraTimeSeconds: sec })}
+                          >
+                            +{sec}s
+                          </button>
+                        ))}
+                      </div>
+                    </>
                   )}
-                  <select
-                    aria-label="Seleccionar representante de Metas"
-                    className="goal-rep-select"
-                    value={goalRep?.id ?? 1}
-                    onChange={(e) => onUpdateGoals({ representativeId: Number(e.target.value) })}
-                  >
-                    {active.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                  <b>{(goalRep?.score ?? 0).toLocaleString('es-CO')} pts</b>
-                </div>
+                </section>
 
-                <div className="goal-main">
-                  <EditableTimer
-                    label={`${goalProgress.label} · TIEMPO RESTANTE`}
-                    timer={timer}
-                    variant="horizontal"
-                    onUpdateSeconds={(sec, alsoDef) => onUpdateTimerSeconds('Metas', sec, alsoDef)}
-                    onSaveDefaultDuration={(dur) => onUpdateDefaultDuration('Metas', dur)}
-                  />
-
-                  <div className="goal-extra-time">
-                    <span>Tiempo extra al completar nivel:</span>
-                    {[15, 30, 60].map((sec) => (
-                      <button
-                        type="button"
-                        key={sec}
-                        className={cfg.extraTimeSeconds === sec ? 'active' : ''}
-                        onClick={() => onUpdateConfig('Metas', { extraTimeSeconds: sec })}
-                      >
-                        +{sec}s
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="goal-copy">
-                    <span>
-                      {state.goals.mode === 'escenario'
-                        ? `Meta progresiva · +${cfg.extraTimeSeconds} s al completar`
-                        : 'Meta libre directa'}
+                {/* Paso 2: Representante en turno + progreso y reloj */}
+                <section className="goal-studio-card">
+                  <div className="goal-step-head">
+                    <div className="goal-step-title">
+                      <span className="goal-step-badge">2</span>
+                      <div>
+                        <strong>Representante y progreso en vivo</strong>
+                        <small>{active.length} activas · al iniciar, TODOS los regalos van para ella (sin icono activador)</small>
+                      </div>
+                    </div>
+                    <span
+                      className={`goal-status-chip ${
+                        state.collectionPaused
+                          ? 'is-paused'
+                          : goalWon
+                            ? 'is-won'
+                            : goalMissed
+                              ? 'is-missed'
+                              : isCollecting
+                                ? 'is-collecting'
+                                : 'is-waiting'
+                      }`}
+                    >
+                      {state.collectionPaused
+                        ? 'Recolección detenida'
+                        : !isActive
+                          ? 'Vista previa'
+                          : goalWon
+                            ? goalProgress.isFevertime
+                              ? 'Fevertime ∞'
+                              : 'Meta alcanzada'
+                            : goalMissed
+                              ? 'No alcanzada · suma'
+                              : timer.status === 'running'
+                                ? 'Recolectando'
+                                : timer.status === 'paused'
+                                  ? 'En pausa'
+                                  : 'En espera · 0 pts'}
                     </span>
-                    <strong>
-                      {(goalRep?.score ?? 0).toLocaleString('es-CO')} /{' '}
-                      {goalProgress.target.toLocaleString('es-CO')} pts ({goalProgress.percent}%)
-                    </strong>
                   </div>
 
-                  <div className="thick-progress">
-                    <span style={{ width: `${goalProgress.percent}%` }} />
+                  <div
+                    className={`goal-collection-banner ${
+                      state.collectionPaused
+                        ? 'is-paused'
+                        : isCollecting
+                          ? goalMissed
+                            ? 'is-missed'
+                            : 'is-collecting'
+                          : 'is-waiting'
+                    }`}
+                    role="status"
+                  >
+                    <Icon
+                      name={
+                        state.collectionPaused
+                          ? 'pause'
+                          : isCollecting
+                            ? goalMissed
+                              ? 'warning'
+                              : 'zap'
+                            : 'clock'
+                      }
+                      size={13}
+                    />
+                    <span>
+                      {state.collectionPaused
+                        ? 'Recolección detenida · la conexión con el LIVE y los puntajes se mantienen intactos.'
+                        : !isActive
+                          ? 'Vista previa · pulsa Activar competencia y luego Iniciar para recolectar desde 0 pts.'
+                          : timer.status === 'finished'
+                            ? `Tiempo finalizado · sigue recaudando para ${goalRep?.name ?? 'la representante'} hasta que cambies de participante o reinicies.`
+                            : timer.status === 'running'
+                              ? `Recolectando TODOS los regalos del LIVE para ${goalRep?.name ?? 'la representante'} (sin importar el icono activador).`
+                              : timer.status === 'paused'
+                                ? 'Meta en pausa · no se acumulan regalos hasta reanudar.'
+                                : 'En espera · el puntaje arranca en 0 pts al pulsar Iniciar.'}
+                    </span>
                   </div>
 
-                  <div className="boost-row">
-                    <button type="button" disabled={!isActive} onClick={() => onActivateMultiplier('Metas')}>
-                      x{mech.multiplierFactor} · {mech.multiplierTargetGifts} regalos
-                    </button>
-                    {state.goals.mode === 'escenario' && state.goals.scenarioLevel < 4 && (
-                      <button type="button" onClick={onAdvanceGoalLevel}>
-                        Completar nivel (+{cfg.extraTimeSeconds}s)
-                      </button>
-                    )}
-                    <span>{goalProgress.nextLabel}</span>
+                  <div className="goal-layout">
+                    <div
+                      className={`goal-person goal-drop-zone ${goalDragOver ? 'is-drag-over' : ''} ${goalWon ? 'is-won' : ''} ${goalMissed ? 'is-missed' : ''}`}
+                      onDragOver={(e) => {
+                        e.preventDefault()
+                        e.dataTransfer.dropEffect = 'move'
+                        setGoalDragOver(true)
+                      }}
+                      onDragLeave={() => setGoalDragOver(false)}
+                      onDrop={(e) => {
+                        e.preventDefault()
+                        setGoalDragOver(false)
+                        let droppedId = goalDragParticipantRef.current
+                        if (!droppedId) {
+                          const raw = Number(e.dataTransfer.getData('text/plain'))
+                          if (Number.isFinite(raw) && raw > 0) droppedId = raw
+                        }
+                        goalDragParticipantRef.current = null
+                        if (droppedId) {
+                          onUpdateGoals({ representativeId: droppedId })
+                        }
+                      }}
+                    >
+                      <span>{goalDragOver ? 'SOLTAR AQUÍ' : 'REPRESENTANTE'}</span>
+                      {goalRep && (
+                        <button
+                          type="button"
+                          className="person-adjust"
+                          disabled={!isActive}
+                          onClick={() => onAdjust(goalRep)}
+                          title={
+                            isActive
+                              ? `Clic para ajustar puntos de ${goalRep.name}`
+                              : 'Activa Metas para ajustar puntos'
+                          }
+                        >
+                          <Avatar person={goalRep} size={82} />
+                        </button>
+                      )}
+                      <select
+                        aria-label="Seleccionar representante de Metas"
+                        className="goal-rep-select"
+                        value={goalRep?.id ?? ''}
+                        disabled={active.length === 0}
+                        onChange={(e) => onUpdateGoals({ representativeId: Number(e.target.value) })}
+                      >
+                        {active.length === 0 && <option value="">Sin participantes</option>}
+                        {active.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                      <b>{(goalRep?.score ?? 0).toLocaleString('es-CO')} pts</b>
+                      <small className="goal-all-gifts-note">
+                        Recibe todos los regalos al iniciar
+                      </small>
+                      {goalRep && (
+                        <button
+                          type="button"
+                          className={`goal-eliminate-btn ${goalRep.eliminatedFromGoals ? 'is-restore' : ''} ${goalMissed && !goalRep.eliminatedFromGoals ? 'is-suggested' : ''}`}
+                          onClick={() => onToggleGoalEliminated(goalRep.id)}
+                          title="Oculta en la tabla y overlay de Activaciones sin dar de baja ni borrar sus puntos para el final"
+                        >
+                          <Icon name={goalRep.eliminatedFromGoals ? 'rotate' : 'x'} size={12} />
+                          {goalRep.eliminatedFromGoals
+                            ? 'Restaurar en Activaciones'
+                            : 'Eliminar de Activaciones'}
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="goal-main">
+                      <EditableTimer
+                        label={`${goalProgress.label} · TIEMPO RESTANTE`}
+                        timer={timer}
+                        variant="horizontal"
+                        onUpdateSeconds={(sec, alsoDef) => onUpdateTimerSeconds('Metas', sec, alsoDef)}
+                        onSaveDefaultDuration={(dur) => onUpdateDefaultDuration('Metas', dur)}
+                      />
+
+                      <div className="goal-copy">
+                        <span>
+                          {state.goals.mode === 'escenario'
+                            ? `Meta progresiva · +${cfg.extraTimeSeconds}s al completar`
+                            : 'Meta libre directa'}
+                        </span>
+                        <strong>
+                          {(goalRep?.score ?? 0).toLocaleString('es-CO')} /{' '}
+                          {goalProgress.target.toLocaleString('es-CO')} pts ({goalProgress.percent}%)
+                        </strong>
+                      </div>
+
+                      <div className={`thick-progress ${goalWon ? 'is-won' : ''} ${goalMissed ? 'is-missed' : ''}`}>
+                        <span style={{ width: `${goalProgress.percent}%` }} />
+                      </div>
+
+                      <div className="boost-row">
+                        <button type="button" disabled={!isActive} onClick={() => onActivateMultiplier('Metas')}>
+                          x{mech.multiplierFactor} · {mech.multiplierTargetGifts} regalos
+                        </button>
+                        {state.goals.mode === 'escenario' && state.goals.scenarioLevel > 1 && (
+                          <button type="button" disabled={!isActive} onClick={onRewindGoalLevel}>
+                            − Nivel
+                          </button>
+                        )}
+                        {state.goals.mode === 'escenario' && state.goals.scenarioLevel < 4 && (
+                          <button type="button" disabled={!isActive} onClick={onAdvanceGoalLevel}>
+                            Completar nivel (+{cfg.extraTimeSeconds}s)
+                          </button>
+                        )}
+                        <span>{goalProgress.nextLabel}</span>
+                      </div>
+
+                      <div className={`goal-result ${goalWon ? 'is-won' : ''} ${goalMissed ? 'is-missed' : ''}`}>
+                        <span>TOP MVP</span>
+                        <span className="goal-result-icon" aria-hidden="true">
+                          <Icon name="crown" size={14} />
+                        </span>
+                        <strong>
+                          {topMvp.donor} · {topMvp.points.toLocaleString('es-CO')} pts
+                        </strong>
+                        <b>
+                          {goalProgress.isFevertime
+                            ? 'FEVER ∞'
+                            : goalProgress.completed
+                              ? 'WIN'
+                              : goalMissed
+                                ? 'NO ALCANZÓ'
+                                : `${goalProgress.percent}%`}
+                        </b>
+                      </div>
+                    </div>
                   </div>
 
-                  <div className="goal-result">
-                    <span>TOP MVP</span>
-                    {goalRep && <Avatar person={goalRep} size={30} />}
-                    <strong>
-                      {topMvp.donor} · {topMvp.points.toLocaleString('es-CO')} pts
-                    </strong>
-                    <b>{goalProgress.completed ? 'WIN' : `${goalProgress.percent}%`}</b>
+                  {/* Selector compacto con buscador para cambiar de representante rápido */}
+                  <div className="goal-picker-bar">
+                    <div className="search compact">
+                      <Icon name="search" size={14} />
+                      <input
+                        value={goalRosterQuery}
+                        onChange={(e) => setGoalRosterQuery(e.target.value)}
+                        placeholder="Buscar y cambiar representante…"
+                        aria-label="Buscar participante para Metas"
+                      />
+                    </div>
+                    <small>Cambiar de representante tras finalizar inicia la nueva meta en 0 pts</small>
                   </div>
-                </div>
+
+                  {active.length === 0 ? (
+                    <p className="vs-empty-note">
+                      No hay participantes activos. Habilita participantes para asignarlos a Metas.
+                    </p>
+                  ) : (
+                    <div className="vs-roster-pool">
+                      {filteredRoster.length === 0 ? (
+                        <p className="vs-empty-note">
+                          Ninguna participante coincide con «{goalRosterQuery.trim()}».
+                        </p>
+                      ) : (
+                        filteredRoster.map((p) => {
+                          const isRep = goalRep?.id === p.id
+                          return (
+                            <div
+                              key={p.id}
+                              draggable
+                              onDragStart={(e) => {
+                                goalDragParticipantRef.current = p.id
+                                e.dataTransfer.effectAllowed = 'move'
+                                e.dataTransfer.setData('text/plain', String(p.id))
+                              }}
+                              onDragEnd={() => {
+                                goalDragParticipantRef.current = null
+                                setGoalDragOver(false)
+                              }}
+                              className={`vs-drag-chip goal-drag-chip ${isRep ? 'is-left' : ''}`}
+                              title={`Arrastrar o hacer clic para asignar a ${p.name} en Metas`}
+                            >
+                              <button
+                                type="button"
+                                className="goal-chip-main"
+                                onClick={() => onUpdateGoals({ representativeId: p.id })}
+                              >
+                                <Avatar person={p} size={28} />
+                                <div className="vs-drag-chip-meta">
+                                  <strong>{p.name}</strong>
+                                  <small>{p.score.toLocaleString('es-CO')} pts</small>
+                                </div>
+                              </button>
+                              {isRep && <em className="goal-rep-badge">En turno</em>}
+                              {p.eliminatedFromGoals && <em className="goal-elim-tag">Eliminada</em>}
+                            </div>
+                          )
+                        })
+                      )}
+                    </div>
+                  )}
+                </section>
+
+                {/* Paso 3: Controles de tiempo y efectos */}
+                <section className="goal-studio-card">
+                  <div className="goal-step-head">
+                    <div className="goal-step-title">
+                      <span className="goal-step-badge">3</span>
+                      <div>
+                        <strong>Controles de tiempo y efectos OBS</strong>
+                        <small>Al finalizar el reloj, la representante sigue sumando hasta cambiarla</small>
+                      </div>
+                    </div>
+                  </div>
+                  <GameControls
+                    event="Metas"
+                    isActive={isActive}
+                    status={timer.status}
+                    mech={mech}
+                    onTimerControl={onTimerControl}
+                    onResetEventScores={onResetEventScores}
+                    onToggleFog={onToggleFog}
+                    onToggleFreeze={onToggleFreeze}
+                    onActivateMultiplier={onActivateMultiplier}
+                  />
+                </section>
+
+                {/* Paso 4: Regalos en vivo */}
+                <LiveGiftsMiniPanel
+                  state={state}
+                  modeLabel="Metas"
+                  isActive={isActive}
+                  priorityParticipantIds={goalRep ? [goalRep.id] : []}
+                  remoteGifts={remoteGifts}
+                  onAssignGift={onAssignGift}
+                  onAutoAssignRoomGifts={onAutoAssignRoomGifts}
+                  onLinkAllFromDonor={onLinkAllFromDonor}
+                  onRemoveDonorRule={onRemoveDonorRule}
+                />
               </div>
-
-              <GameControls
-                event="Metas"
-                isActive={isActive}
-                status={timer.status}
-                mech={mech}
-                onTimerControl={onTimerControl}
-                onResetEventScores={onResetEventScores}
-                onToggleFog={onToggleFog}
-                onToggleFreeze={onToggleFreeze}
-                onActivateMultiplier={onActivateMultiplier}
-              />
-            </>
-          )}
+            )
+          })()}
 
           {mode === 'Papa Quemada' && (
             <>
@@ -1716,7 +2393,10 @@ export function CompetitionView({
                       <span className={`place place-${i + 1}`}>{i + 1}</span>
                       <Avatar person={p} size={34} />
                       <div className="ranking-row-copy">
-                        <strong>{p.name}</strong>
+                        <strong>
+                          {p.name}
+                          {p.eliminatedFromGoals && <em className="goal-elim-tag">Eliminada</em>}
+                        </strong>
                         <small>{p.user}</small>
                       </div>
                       <div className="ranking-row-scores">
@@ -1833,6 +2513,29 @@ export function CompetitionView({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Selector de iconos activadores de TikTok reutilizable desde VS y Multi PK */}
+      {(pickingGiftFor || showAllIconsBrowser) && (
+        <TikTokGiftBrowserModal
+          participants={state.participants}
+          initialParticipantId={pickingGiftFor?.id ?? null}
+          giftCatalog={state.giftCatalog}
+          remoteGifts={remoteGifts}
+          loadingRemote={loadingRemoteGifts}
+          onRefreshRemote={() => onRefreshRemoteGifts?.()}
+          onAssign={(participantId, gift) => {
+            onAssignParticipantGift(participantId, gift.name, gift.iconUrl, {
+              tiktokGiftId: gift.tiktokGiftId,
+              diamonds: gift.diamonds,
+            })
+          }}
+          onOpenManualCatalog={onOpenCatalog}
+          onClose={() => {
+            setPickingGiftFor(null)
+            setShowAllIconsBrowser(false)
+          }}
+        />
       )}
 
       {/* Modal reutilizable de historial disponible en VS, Multi PK, Equipos, Metas y Papa Quemada */}

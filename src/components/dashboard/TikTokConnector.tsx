@@ -3,6 +3,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Icon } from './ui'
 
+export type TikTokLikerEntry = {
+  username: string
+  displayName: string
+  avatarUrl?: string
+  likes: number
+  lastAt: string
+}
+
 export type ConnectorStatus = {
   status: 'disconnected' | 'connecting' | 'connected' | 'error'
   username: string
@@ -15,6 +23,10 @@ export type ConnectorStatus = {
   giftsReceived: number
   membersJoined: number
   likesReceived: number
+  roomTotalLikes?: number
+  topLikers?: TikTokLikerEntry[]
+  uniqueLikersCount?: number
+  listenerVersion?: number
 }
 
 export type TikTokProfilePreview = {
@@ -42,6 +54,7 @@ export function TikTokConnector({
   onRoomLinked?: (handle: string, profile?: TikTokProfilePreview) => void
 }) {
   const [input, setInput] = useState(room.replace(/^@/, ''))
+  const [roomIdInput, setRoomIdInput] = useState('')
   const [status, setStatus] = useState<ConnectorStatus>({
     status: 'disconnected',
     username: '',
@@ -130,17 +143,50 @@ export function TikTokConnector({
   async function handleConnect() {
     const username = input.trim().replace(/^@+/, '')
     if (!username) return
+    const manualRoomId = roomIdInput.trim().replace(/\D/g, '')
+    const previewRoomId =
+      preview?.username.toLowerCase() === username.toLowerCase() &&
+      preview.isLive &&
+      preview.roomId &&
+      /^\d{10,24}$/.test(preview.roomId)
+        ? preview.roomId
+        : ''
+    const resolvedRoomId = manualRoomId.length >= 10 ? manualRoomId : previewRoomId
     setBusy(true)
     try {
       const res = await fetch('/api/wowmedia/tiktok', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'connect', username }),
+        body: JSON.stringify({
+          action: 'connect',
+          username,
+          ...(resolvedRoomId ? { roomId: resolvedRoomId } : {}),
+        }),
       })
       if (res.ok) {
         onRoomLinked?.(`@${username}`, preview ?? undefined)
+      } else {
+        const data = (await res.json().catch(() => null)) as { error?: string } | null
+        setStatus((prev) => ({
+          ...prev,
+          status: 'error',
+          username,
+          error:
+            data?.error ??
+            (res.status === 401
+              ? 'Tu sesión expiró. Vuelve a iniciar sesión para conectar el LIVE.'
+              : `No se pudo iniciar la conexión (HTTP ${res.status}).`),
+        }))
+        return
       }
       await fetchStatus()
+    } catch {
+      setStatus((prev) => ({
+        ...prev,
+        status: 'error',
+        username,
+        error: 'No se pudo contactar con el servidor local.',
+      }))
     } finally {
       setBusy(false)
     }
@@ -261,6 +307,28 @@ export function TikTokConnector({
         <div className="tiktok-error-box" title={status.error}>
           <Icon name="warning" size={13} />
           <span>{status.error}</span>
+          {/403|Room ID|SIGI_STATE/i.test(status.error) && (
+            <input
+              type="text"
+              aria-label="Room ID opcional de TikTok"
+              placeholder="Room ID opcional"
+              value={roomIdInput}
+              onChange={(e) => setRoomIdInput(e.target.value.replace(/\D/g, ''))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void handleConnect()
+              }}
+              style={{
+                width: 145,
+                padding: '3px 7px',
+                borderRadius: 6,
+                border: '1px solid rgba(220,38,38,0.45)',
+                background: '#fff',
+                color: '#0f172a',
+                fontSize: 11,
+                marginLeft: 6,
+              }}
+            />
+          )}
         </div>
       )}
 

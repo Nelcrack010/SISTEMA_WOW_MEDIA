@@ -13,6 +13,7 @@ import {
 } from '@/components/obs/LiveOverlayEffects'
 import {
   computeTopMvp,
+  countDonorIconActivationsByParticipant,
   filterRoomGiftEvents,
   formatClock,
   resolveMultiPkParticipants,
@@ -100,6 +101,10 @@ export function MultiPkLiveOverlay({
     [state.giftEvents, state.room],
   )
   const topMvp = useMemo(() => computeTopMvp(roomEvents), [roomEvents])
+  const iconActivationCounts = useMemo(
+    () => countDonorIconActivationsByParticipant(state.donorIconActivations, state.participants),
+    [state.donorIconActivations, state.participants],
+  )
 
   const stateClasses = buildOverlayStageClasses({
     variantClass: 'tt-multipk-stage tt-multipk-bar-stage',
@@ -200,6 +205,7 @@ export function MultiPkLiveOverlay({
               const score = getScore(p)
               const gainDelta = recentGains[p.id]
               const giftIconUrl = resolveGiftIconUrl(p.gift, state.giftCatalog, p.giftIconUrl)
+              const activatedCount = iconActivationCounts[p.id] ?? 0
               const handleLabel = formatOverlayHandle(p.user, hideNames)
               const nameLabel = hideNames ? `Competidor #${rank}` : p.name
 
@@ -218,9 +224,21 @@ export function MultiPkLiveOverlay({
 
                     <div className="tt-avatar-wrap">
                       <Avatar person={p} size={28} />
-                      <span className="tt-gift-mini" title={p.gift}>
+                      <span
+                        className={`tt-gift-mini ${activatedCount > 0 ? 'is-icon-activated' : ''}`}
+                        title={
+                          activatedCount > 0
+                            ? `${p.gift} · ${activatedCount} ${activatedCount === 1 ? 'donador activado' : 'donadores activados'}`
+                            : `Icono activador: ${p.gift}`
+                        }
+                      >
                         <GiftBadgeIcon name={p.gift} iconUrl={giftIconUrl} size={13} />
                       </span>
+                      {activatedCount > 0 && (
+                        <span className="tt-trigger-count" title="Donadores activados por este icono">
+                          ⚡{activatedCount}
+                        </span>
+                      )}
                     </div>
 
                     <div className="tt-identity">

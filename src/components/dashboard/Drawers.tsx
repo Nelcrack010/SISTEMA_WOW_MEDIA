@@ -381,13 +381,11 @@ export function RoomManagerDrawer({
 }
 
 /**
- * Cajón para gestionar 50+ participantes reales sin detener la recolección ni reiniciar puntos.
+ * Ventana modal amplia para gestionar todos los participantes reales (50+ soportado):
+ * ver en cuadrícula, buscar, filtrar por estado/equipo, agregar, vincular y eliminar sin recortes.
  */
 export function ParticipantDrawer({
   participants,
-  teamNames = DEFAULT_TEAM_NAMES,
-  teamCount = 3,
-  onUpdateTeamName,
   onClose,
   onToggle,
   onAdd,
@@ -425,12 +423,29 @@ export function ParticipantDrawer({
 }) {
   const [user, setUser] = useState('@')
   const [name, setName] = useState('')
-  const [teamId, setTeamId] = useState<TeamId>('rosa')
   const [lookupResult, setLookupResult] = useState<TikTokProfilePreview | null>(null)
   const [lookingUp, setLookingUp] = useState(false)
   const [search, setSearch] = useState('')
   const [viewFilter, setViewFilter] = useState<'todos' | 'activos' | 'pausa'>('todos')
+  const [sortBy, setSortBy] = useState<'orden' | 'nombre' | 'puntaje'>('orden')
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null)
   const lookupSeqRef = useRef(0)
+
+  // Cerrar con la tecla Escape
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
+  // Auto-limpiar confirmación de borrado después de 4s
+  useEffect(() => {
+    if (confirmDeleteId === null) return
+    const timer = window.setTimeout(() => setConfirmDeleteId(null), 4000)
+    return () => window.clearTimeout(timer)
+  }, [confirmDeleteId])
 
   useEffect(() => {
     const clean = user.trim().replace(/^@+/, '')
@@ -470,13 +485,25 @@ export function ParticipantDrawer({
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
-    return participants.filter((p) => {
+    const base = participants.filter((p) => {
       if (viewFilter === 'activos' && !p.active) return false
       if (viewFilter === 'pausa' && p.active) return false
       if (!q) return true
-      return p.name.toLowerCase().includes(q) || p.user.toLowerCase().includes(q)
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.user.toLowerCase().includes(q) ||
+        (p.gift ?? '').toLowerCase().includes(q)
+      )
     })
-  }, [participants, search, viewFilter])
+
+    if (sortBy === 'nombre') {
+      return [...base].sort((a, b) => a.name.localeCompare(b.name, 'es'))
+    }
+    if (sortBy === 'puntaje') {
+      return [...base].sort((a, b) => b.score - a.score || a.name.localeCompare(b.name, 'es'))
+    }
+    return base
+  }, [participants, search, viewFilter, sortBy])
 
   async function handleAdd() {
     const clean = user.trim().replace(/^@+/, '')
@@ -510,7 +537,7 @@ export function ParticipantDrawer({
     onAdd(
       `@${profile?.username || clean}`,
       name.trim() || (profile?.found ? profile.displayName : undefined),
-      teamId,
+      'rosa',
       {
         avatarUrl: profile?.avatarUrl,
         verified: profile?.verified,
@@ -525,73 +552,77 @@ export function ParticipantDrawer({
   }
 
   return (
-    <div className="drawer-backdrop" onMouseDown={onClose}>
-      <aside className="side-drawer participant-drawer" onMouseDown={(e) => e.stopPropagation()}>
-        <div className="drawer-head">
+    <div
+      className="participants-modal-backdrop"
+      onMouseDown={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Gestión de participantes"
+    >
+      <div className="participants-modal" onMouseDown={(e) => e.stopPropagation()}>
+        {/* Encabezado */}
+        <header className="participants-modal-head">
           <div>
-            <span>EDICIÓN EN VIVO (50+ SOPORTADO)</span>
+            <span className="participants-modal-eyebrow">EDICIÓN EN VIVO (50+ SOPORTADO)</span>
             <h2>Participantes ({participants.length})</h2>
             <p>
-              {activeCount} activos en escena · {participants.length - activeCount} en reserva · sin reiniciar recolección
+              <strong>{activeCount}</strong> activos en escena ·{' '}
+              <strong>{participants.length - activeCount}</strong> en reserva · sin reiniciar
+              recolección
             </p>
           </div>
-          <button type="button" onClick={onClose}>
-            Cerrar
-          </button>
-        </div>
+          <div className="participants-modal-head-actions">
+            <Button
+              icon="link"
+              disabled={syncingAllParticipants}
+              onClick={onSyncAllParticipants}
+            >
+              {syncingAllParticipants ? 'Vinculando…' : 'Vincular activos'}
+            </Button>
+            <Button icon="x" onClick={onClose}>
+              Cerrar
+            </Button>
+          </div>
+        </header>
 
-        <div className="inline-add-stack">
-          <div className="inline-add">
+        {/* Bloque para agregar participantes (el equipo se asigna desde la dinámica Equipos) */}
+        <div className="participants-modal-top">
+          <form
+            className="participants-add-bar no-team"
+            onSubmit={(e) => {
+              e.preventDefault()
+              void handleAdd()
+            }}
+          >
             <input
               value={user}
-              onChange={(e) => setUser(e.target.value.startsWith('@') ? e.target.value : `@${e.target.value}`)}
+              onChange={(e) =>
+                setUser(e.target.value.startsWith('@') ? e.target.value : `@${e.target.value}`)
+              }
               placeholder="@usuario de TikTok"
+              aria-label="Usuario de TikTok a agregar"
             />
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="Nombre visible (opcional)"
+              aria-label="Nombre visible"
             />
-          </div>
-          <div className="inline-add-actions">
-            <select value={teamId} onChange={(e) => setTeamId(e.target.value as TeamId)}>
-              <option value="rosa">{teamNames.rosa || DEFAULT_TEAM_NAMES.rosa}</option>
-              <option value="azul">{teamNames.azul || DEFAULT_TEAM_NAMES.azul}</option>
-              {teamCount >= 3 && (
-                <option value="morado">{teamNames.morado || DEFAULT_TEAM_NAMES.morado}</option>
-              )}
-            </select>
-            <Button tone="primary" icon="plus" onClick={handleAdd} disabled={lookingUp}>
+            <Button
+              type="submit"
+              tone="primary"
+              icon="plus"
+              disabled={lookingUp || user.trim().replace(/^@+/, '').length < 2}
+            >
               {lookingUp ? 'Vinculando…' : 'Agregar participante'}
             </Button>
-          </div>
-          {onUpdateTeamName && (
-            <div className="drawer-team-names-bar">
-              <span>Nombres de grupos:</span>
-              <div className="drawer-team-names-inputs">
-                {(['rosa', 'azul', 'morado'] as TeamId[]).slice(0, teamCount).map((tid) => (
-                  <input
-                    key={tid}
-                    className={`drawer-team-name-input team-${tid}`}
-                    value={teamNames[tid] ?? ''}
-                    placeholder={DEFAULT_TEAM_NAMES[tid]}
-                    aria-label={`Nombre del grupo ${tid}`}
-                    onChange={(e) => onUpdateTeamName(tid, e.target.value)}
-                    onBlur={(e) => {
-                      if (!e.target.value.trim()) {
-                        onUpdateTeamName(tid, DEFAULT_TEAM_NAMES[tid])
-                      }
-                    }}
-                  />
-                ))}
-              </div>
-            </div>
-          )}
+          </form>
+
           {lookupResult?.found && (
             <div className="tiktok-lookup-preview compact">
               <Avatar
                 person={{ id: 1, name: lookupResult.displayName, avatarUrl: lookupResult.avatarUrl }}
-                size={32}
+                size={34}
               />
               <div>
                 <strong>
@@ -610,129 +641,201 @@ export function ParticipantDrawer({
               </span>
             </div>
           )}
-        </div>
 
-        <div className="drawer-search-row">
-          <div className="search full">
-            <Icon name="search" size={14} />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar por nombre o @usuario..."
-            />
-          </div>
-          <div className="quick-filters compact drawer-filter-bar">
-            <button
-              type="button"
-              className={viewFilter === 'todos' ? 'active' : ''}
-              onClick={() => setViewFilter('todos')}
-            >
-              Todos ({participants.length})
-            </button>
-            <button
-              type="button"
-              className={viewFilter === 'activos' ? 'active' : ''}
-              onClick={() => setViewFilter('activos')}
-            >
-              Activos ({activeCount})
-            </button>
-            <button
-              type="button"
-              className={viewFilter === 'pausa' ? 'active' : ''}
-              onClick={() => setViewFilter('pausa')}
-            >
-              Reserva ({participants.length - activeCount})
-            </button>
-            <button
-              type="button"
-              className="drawer-sync-all-btn"
-              disabled={syncingAllParticipants}
-              onClick={onSyncAllParticipants}
-              title="Vincular todos los participantes activos con sus cuentas reales de TikTok"
-            >
-              <Icon name="link" size={12} />
-              {syncingAllParticipants ? 'Vinculando…' : 'Vincular activos'}
-            </button>
-          </div>
-        </div>
-
-        <div className="participant-scroll">
-          {filtered.map((p) => (
-            <div className={`participant-admin-row ${p.active ? '' : 'is-paused'}`} key={p.id}>
-              <Avatar person={p} />
-              <div className="participant-admin-info">
-                <strong>
-                  {p.name}
-                  {p.tiktokLinked && <em className="linked-em">TikTok ✓</em>}
-                  {p.isLive && <em className="participant-live-pill">LIVE</em>}
-                  <select
-                    aria-label={`Equipo de ${p.name}`}
-                    className="mini-team-select"
-                    value={p.teamId}
-                    onChange={(e) => onUpdateParticipant(p.id, { teamId: e.target.value as TeamId })}
-                  >
-                    <option value="rosa">{teamNames.rosa || DEFAULT_TEAM_NAMES.rosa}</option>
-                    <option value="azul">{teamNames.azul || DEFAULT_TEAM_NAMES.azul}</option>
-                    <option value="morado">{teamNames.morado || DEFAULT_TEAM_NAMES.morado}</option>
-                  </select>
-                </strong>
-                <div className="inline-handle-editor">
-                  <input
-                    aria-label={`Usuario real de TikTok de ${p.name}`}
-                    value={p.user}
-                    onChange={(e) =>
-                      onUpdateParticipant(p.id, {
-                        user: e.target.value.startsWith('@') ? e.target.value : `@${e.target.value}`,
-                        tiktokLinked: false,
-                      })
-                    }
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault()
-                        onSyncParticipant(p.id, p.user)
-                      }
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className={`tiktok-sync-btn ${p.tiktokLinked ? 'linked' : ''}`}
-                    disabled={syncingParticipantId === p.id}
-                    onClick={() => onSyncParticipant(p.id, p.user)}
-                  >
-                    {syncingParticipantId === p.id ? '…' : p.tiktokLinked ? 'Sync' : 'Vincular'}
-                  </button>
-                </div>
-                <span className="participant-sub-stats">
-                  {p.score.toLocaleString('es-CO')} pts · {p.wins} wins
-                  {p.tiktokUrl && (
-                    <>
-                      {' · '}
-                      <a href={p.tiktokUrl} target="_blank" rel="noreferrer">
-                        Ver perfil
-                      </a>
-                    </>
-                  )}
-                </span>
-              </div>
-              <div className="participant-row-actions">
-                <button type="button" onClick={() => onToggle(p.id)}>
-                  {p.active ? 'Baja temporal' : 'Reingresar'}
+          {/* Barra de búsqueda, filtros y orden (los equipos se asignan desde la pestaña Equipos) */}
+          <div className="participants-toolbar">
+            <div className="search participants-search">
+              <Icon name="search" size={15} />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Buscar por nombre, @usuario o regalo activador…"
+              />
+              {search && (
+                <button
+                  type="button"
+                  className="participants-clear-search"
+                  onClick={() => setSearch('')}
+                  aria-label="Limpiar búsqueda"
+                >
+                  ×
                 </button>
-                {participants.length > 2 && (
-                  <button
-                    type="button"
-                    className="delete-link"
-                    title="Eliminar participante"
-                    onClick={() => onRemove(p.id)}
-                  >
-                    <Icon name="trash" size={13} />
-                  </button>
-                )}
-              </div>
+              )}
             </div>
-          ))}
+
+            <div className="quick-filters compact participants-status-pills">
+              <button
+                type="button"
+                className={viewFilter === 'todos' ? 'active' : ''}
+                onClick={() => setViewFilter('todos')}
+              >
+                Todos ({participants.length})
+              </button>
+              <button
+                type="button"
+                className={viewFilter === 'activos' ? 'active' : ''}
+                onClick={() => setViewFilter('activos')}
+              >
+                Activos ({activeCount})
+              </button>
+              <button
+                type="button"
+                className={viewFilter === 'pausa' ? 'active' : ''}
+                onClick={() => setViewFilter('pausa')}
+              >
+                Reserva ({participants.length - activeCount})
+              </button>
+            </div>
+
+            <select
+              className="participants-toolbar-select"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as 'orden' | 'nombre' | 'puntaje')}
+              aria-label="Ordenar participantes"
+            >
+              <option value="orden">Orden actual</option>
+              <option value="nombre">Nombre (A–Z)</option>
+              <option value="puntaje">Mayor puntaje</option>
+            </select>
+          </div>
         </div>
-      </aside>
+
+        {/* Cuadrícula amplia de todos los usuarios */}
+        <div className="participants-modal-body">
+          {filtered.length === 0 ? (
+            <div className="participants-empty">
+              <Icon name="users" size={28} />
+              <strong>Sin resultados</strong>
+              <p>No hay participantes que coincidan con tu búsqueda o filtro actual.</p>
+            </div>
+          ) : (
+            <div className="participants-modal-grid">
+              {filtered.map((p) => {
+                const isConfirmingDelete = confirmDeleteId === p.id
+                return (
+                  <article
+                    className={`participant-card-item ${p.active ? '' : 'is-paused'}`}
+                    key={p.id}
+                  >
+                    <div className="participant-card-main">
+                      <Avatar person={p} size={46} />
+                      <div className="participant-card-info">
+                        <div className="participant-card-title">
+                          <strong title={p.name}>{p.name}</strong>
+                          {p.tiktokLinked && <em className="linked-em">TikTok ✓</em>}
+                          {p.isLive && <em className="participant-live-pill">LIVE</em>}
+                          {!p.active && <em className="participant-reserve-pill">Reserva</em>}
+                        </div>
+
+                        <div className="participant-card-meta-row">
+                          <span className="participant-card-stats">
+                            <b>{p.score.toLocaleString('es-CO')} pts</b> · {p.wins}{' '}
+                            {p.wins === 1 ? 'win' : 'wins'}
+                          </span>
+                        </div>
+
+                        <div className="inline-handle-editor">
+                          <input
+                            aria-label={`Usuario real de TikTok de ${p.name}`}
+                            value={p.user}
+                            onChange={(e) =>
+                              onUpdateParticipant(p.id, {
+                                user: e.target.value.startsWith('@')
+                                  ? e.target.value
+                                  : `@${e.target.value}`,
+                                tiktokLinked: false,
+                              })
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault()
+                                onSyncParticipant(p.id, p.user)
+                              }
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className={`tiktok-sync-btn ${p.tiktokLinked ? 'linked' : ''}`}
+                            disabled={syncingParticipantId === p.id}
+                            onClick={() => onSyncParticipant(p.id, p.user)}
+                          >
+                            {syncingParticipantId === p.id
+                              ? '…'
+                              : p.tiktokLinked
+                                ? 'Sync'
+                                : 'Vincular'}
+                          </button>
+                        </div>
+
+                        <div className="participant-card-sub">
+                          {p.gift && <span>Icono: <strong>{p.gift}</strong></span>}
+                          {p.tiktokUrl && (
+                            <a href={p.tiktokUrl} target="_blank" rel="noreferrer">
+                              Ver perfil ↗
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="participant-card-actions">
+                      <button
+                        type="button"
+                        className={`participant-action-btn ${p.active ? 'is-pause' : 'is-restore'}`}
+                        onClick={() => onToggle(p.id)}
+                      >
+                        {p.active ? 'Baja temporal' : 'Reingresar'}
+                      </button>
+
+                      {participants.length > 2 &&
+                        (isConfirmingDelete ? (
+                          <div className="participant-confirm-delete">
+                            <button
+                              type="button"
+                              className="participant-action-btn is-delete-confirm"
+                              onClick={() => {
+                                setConfirmDeleteId(null)
+                                onRemove(p.id)
+                              }}
+                            >
+                              ¿Confirmar?
+                            </button>
+                            <button
+                              type="button"
+                              className="participant-cancel-delete"
+                              onClick={() => setConfirmDeleteId(null)}
+                              aria-label="Cancelar eliminación"
+                            >
+                              ×
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            className="participant-action-btn is-delete"
+                            onClick={() => setConfirmDeleteId(p.id)}
+                            title={`Eliminar a ${p.name}`}
+                          >
+                            <Icon name="trash" size={13} />
+                            Eliminar
+                          </button>
+                        ))}
+                    </div>
+                  </article>
+                )
+              })}
+            </div>
+          )}
+        </div>
+
+        <footer className="participants-modal-foot">
+          <span>
+            Mostrando <strong>{filtered.length}</strong> de <strong>{participants.length}</strong>{' '}
+            participantes
+          </span>
+          <small>Pulsa Esc para cerrar</small>
+        </footer>
+      </div>
     </div>
   )
 }
@@ -1018,7 +1121,7 @@ export function RegisterGiftModal({
           <label className="drawer-field">
             Asignar a participante
             <select value={participantId} onChange={(e) => setParticipantId(Number(e.target.value))}>
-              <option value={0}>Dejar sin asignar</option>
+              <option value={0}>Automático (icono activador / si no, sin asignar)</option>
               {participants
                 .filter((p) => p.active)
                 .map((p) => (

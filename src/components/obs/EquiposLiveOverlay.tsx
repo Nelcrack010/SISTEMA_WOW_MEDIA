@@ -13,6 +13,7 @@ import {
 } from '@/components/obs/LiveOverlayEffects'
 import {
   computeTopMvp,
+  countDonorIconActivationsByParticipant,
   filterRoomGiftEvents,
   formatClock,
   getTeamNames,
@@ -95,6 +96,10 @@ export function EquiposLiveOverlay({
     [state.giftEvents, state.room],
   )
   const topMvp = useMemo(() => computeTopMvp(roomEvents), [roomEvents])
+  const iconActivationCounts = useMemo(
+    () => countDonorIconActivationsByParticipant(state.donorIconActivations, activeParticipants),
+    [state.donorIconActivations, activeParticipants],
+  )
 
   const stateClasses = buildOverlayStageClasses({
     variantClass: `tt-teams-stage cols-${cfg.teamCount}`,
@@ -189,24 +194,35 @@ export function EquiposLiveOverlay({
                 {team.members.length === 0 ? (
                   <span className="tt-team-empty">Sin miembros</span>
                 ) : (
-                  team.members.slice(0, 5).map((p, idx) => {
+                  team.members.slice(0, 6).map((p, idx) => {
                     const score = getScore(p)
                     const gainDelta = recentGains[p.id]
                     const giftIconUrl = resolveGiftIconUrl(p.gift, state.giftCatalog, p.giftIconUrl)
+                    const activatedCount = iconActivationCounts[p.id] ?? 0
                     const handleLabel = formatOverlayHandle(p.user, hideNames)
                     const nameLabel = hideNames ? `Miembro ${idx + 1}` : p.name
 
                     const inner = (
                       <>
-                        <div className="tt-avatar-wrap">
-                          <Avatar person={p} size={22} />
-                          <span className="tt-gift-mini is-xs" title={p.gift}>
-                            <GiftBadgeIcon name={p.gift} iconUrl={giftIconUrl} size={11} />
-                          </span>
+                        <div className="tt-team-member-avatar">
+                          <Avatar person={p} size={28} />
                         </div>
                         <div className="tt-team-member-info">
                           <strong>{nameLabel}</strong>
                           <small>{handleLabel}</small>
+                        </div>
+                        <div
+                          className={`tt-trigger-badge team-${team.id} ${activatedCount > 0 ? 'is-activated' : ''}`}
+                          title={
+                            activatedCount > 0
+                              ? `Icono activador: ${p.gift} · ${activatedCount} activado(s)`
+                              : `Envía ${p.gift} para activar a ${p.name}`
+                          }
+                        >
+                          <GiftBadgeIcon name={p.gift} iconUrl={giftIconUrl} size={22} />
+                          {activatedCount > 0 && (
+                            <em className="tt-trigger-badge-count">⚡{activatedCount}</em>
+                          )}
                         </div>
                         <span className="tt-team-member-score">
                           {hideTelemetry ? '???' : score.toLocaleString('es-CO')}
@@ -223,7 +239,7 @@ export function EquiposLiveOverlay({
                       <button
                         type="button"
                         key={p.id}
-                        className={`tt-team-member-row is-interactive ${gainDelta ? 'is-scoring' : ''}`}
+                        className={`tt-team-member-row has-trigger-badge is-interactive ${gainDelta ? 'is-scoring' : ''}`}
                         onClick={() => onSelectParticipant(p)}
                         title={`Ajustar puntos de ${p.name}`}
                       >
@@ -232,7 +248,7 @@ export function EquiposLiveOverlay({
                     ) : (
                       <div
                         key={p.id}
-                        className={`tt-team-member-row ${gainDelta ? 'is-scoring' : ''}`}
+                        className={`tt-team-member-row has-trigger-badge ${gainDelta ? 'is-scoring' : ''}`}
                       >
                         {inner}
                       </div>

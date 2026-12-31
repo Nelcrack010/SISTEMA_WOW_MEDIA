@@ -10,7 +10,7 @@ import {
 } from '@/lib/wowmedia-defaults'
 import type { EventConfigItem, EventName, Participant, TeamId, WowmediaLiveState } from '@/types/wowmedia'
 import type { TikTokProfilePreview } from './TikTokConnector'
-import { Avatar, Button, GiftBadgeIcon, Icon, resolveGiftIconUrl } from './ui'
+import { Avatar, Button, Icon } from './ui'
 
 const EVENT_ICONS: Record<EventName, 'sparkles' | 'swords' | 'users' | 'shield' | 'target' | 'flame'> = {
   Activaciones: 'sparkles',
@@ -20,19 +20,27 @@ const EVENT_ICONS: Record<EventName, 'sparkles' | 'swords' | 'users' | 'shield' 
   Metas: 'target',
   'Papa Quemada': 'flame',
 }
+
+const EVENT_DESCRIPTIONS: Record<EventName, string> = {
+  Activaciones: 'Sin límite ni rondas · iconos activadores',
+  VS: 'Duelo 1v1 · wins automáticos',
+  'Multi PK': 'PK grupal simultáneo',
+  Equipos: 'Armado con arrastrar y soltar',
+  Metas: 'Todos los regalos van al turno',
+  'Papa Quemada': 'Turnos con meta incremental',
+}
+
 /**
- * Vista de preparación y configuración por dinámica con edición de tiempos, reglas y participantes.
+ * Vista de Configuración simplificada e intuitiva:
+ * muestra únicamente los parámetros reales que utiliza cada dinámica,
+ * con accesos directos a la ventana amplia de Participantes y al catálogo de regalos.
  */
 export function ConfigurationView({
   state,
   onEditParticipants,
   onOpenCatalog,
   onAddParticipant,
-  onUpdateParticipant,
-  onToggleParticipant,
-  onSyncParticipant,
   onSyncAllParticipants,
-  syncingParticipantId,
   syncingAllParticipants,
   onUpdateConfig,
   onUpdateDefaultDuration,
@@ -97,6 +105,7 @@ export function ConfigurationView({
 
   const cfg = state.configs[competition]
   const activeCount = state.participants.filter((p) => p.active).length
+  const reserveCount = state.participants.length - activeCount
   const durationLabel = formatClock(cfg.durationSeconds)
 
   function handleSelectCompetition(next: EventName) {
@@ -158,30 +167,31 @@ export function ConfigurationView({
   }
 
   return (
-    <>
+    <div className="cfg-page">
       <div className="page-heading compact">
         <div>
-          <p className="eyebrow">Preparación de sala</p>
-          <h1>Configuración de {competition}</h1>
-          <p>Reglas, tiempos, perfiles TikTok, regalos y parámetros de cada dinámica.</p>
+          <p className="eyebrow">Preparación de sala · {state.room}</p>
+          <h1>Configuración · {competition}</h1>
+          <p>Solo los ajustes que realmente usa cada dinámica, organizados de forma clara.</p>
         </div>
         <Button tone="primary" icon="copy" onClick={handleApplyAll}>
-          Aplicar a todos
+          Aplicar reglas a todas
         </Button>
       </div>
 
       {syncedNotice && (
         <div className="sync-success">
-          Participantes, reglas de interacción y catálogo de regalos sincronizados en las seis dinámicas.
+          Reglas de interacción y efectos sincronizados en las seis dinámicas.
         </div>
       )}
 
-      <div className="config-grid">
-        <aside className="panel presets">
+      <div className="cfg-layout">
+        {/* Columna izquierda: Dinámicas */}
+        <aside className="panel presets cfg-sidebar">
           <div className="panel-head">
             <div>
               <h2>Dinámicas</h2>
-              <p>Configuración contextual</p>
+              <p>Elige qué juego ajustar</p>
             </div>
           </div>
           {EVENT_NAMES.map((name) => (
@@ -198,9 +208,10 @@ export function ConfigurationView({
                 <strong>{name}</strong>
                 <small>
                   {name === 'Activaciones'
-                    ? 'Sin límite de tiempo'
-                    : `${name === 'Papa Quemada' ? 'Turno' : 'Duración'} ${formatClock(state.configs[name].durationSeconds)}`}
-                  {name === competition ? ' · Editando' : ''}
+                    ? 'Sin límite ni rondas'
+                    : `${name === 'Papa Quemada' ? 'Turno' : 'Base'} ${formatClock(state.configs[name].durationSeconds)}`}
+                  {' · '}
+                  {EVENT_DESCRIPTIONS[name].split(' · ')[0]}
                 </small>
               </span>
               <Icon name="chevron" size={14} />
@@ -208,470 +219,379 @@ export function ConfigurationView({
           ))}
         </aside>
 
-        <section className="panel talent-catalog">
-          <div className="panel-head">
-            <div>
-              <h2>Participantes TikTok</h2>
-              <p>
-                {activeCount} activos · {state.participants.length} vinculados · altas y bajas sin reinicio
-              </p>
-            </div>
-            <div className="panel-head-tools">
-              <Button
-                icon="link"
-                disabled={syncingAllParticipants}
-                onClick={onSyncAllParticipants}
-              >
-                {syncingAllParticipants ? 'Vinculando…' : 'Vincular todos'}
-              </Button>
-              <Button icon="plus" onClick={onEditParticipants}>
-                Gestionar
-              </Button>
-            </div>
-          </div>
-
-          <div className="tiktok-lookup">
-            <div>
-              <Icon name="search" />
-              <input
-                value={tiktokInput}
-                onChange={(e) => setTiktokInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault()
-                    handleLinkProfile()
-                  }
-                }}
-                placeholder="@usuario de TikTok"
-              />
-            </div>
-            <Button tone="primary" onClick={handleLinkProfile} disabled={lookingUp || !tiktokInput.trim()}>
-              {lookingUp ? 'Buscando…' : 'Vincular perfil'}
-            </Button>
-          </div>
-
-          {lookupResult?.found && (
-            <div className="tiktok-lookup-preview">
-              <Avatar
-                person={{ id: 1, name: lookupResult.displayName, avatarUrl: lookupResult.avatarUrl }}
-                size={36}
-              />
+        {/* Columna derecha: Ajustes esenciales en 3 tarjetas limpias */}
+        <div className="cfg-main-stack">
+          {/* 1. Tiempo y reglas propias de la dinámica */}
+          <section className="panel cfg-card">
+            <div className="panel-head">
               <div>
-                <strong>
-                  {lookupResult.displayName}
-                  {lookupResult.verified && <em className="verified-badge">✓</em>}
-                </strong>
-                <small>
-                  @{lookupResult.username}
-                  {typeof lookupResult.followers === 'number'
-                    ? ` · ${lookupResult.followers.toLocaleString('es-CO')} seguidores`
-                    : ''}
-                </small>
+                <h2>
+                  {competition === 'Activaciones'
+                    ? 'Reglas de Activaciones'
+                    : `Tiempo y reglas de ${competition}`}
+                </h2>
+                <p>{EVENT_DESCRIPTIONS[competition]}</p>
               </div>
-              <span className={`tiktok-live-chip ${lookupResult.isLive ? 'live' : ''}`}>
-                {lookupResult.isLive ? 'EN VIVO' : 'Verificado'}
+              <span className="cfg-mode-pill">
+                <Icon name={EVENT_ICONS[competition]} size={14} /> {competition}
               </span>
             </div>
-          )}
 
-          {state.participants.slice(0, 6).map((p) => (
-            <div className="assign-row" key={p.id}>
-              <Avatar person={p} size={38} />
-              <div>
-                <strong>
-                  {p.name}
-                  <em>{p.active ? 'En vivo' : 'Pausa'}</em>
-                  {p.tiktokLinked && <em className="linked-em">TikTok ✓</em>}
-                  {p.isLive && <em className="participant-live-pill">LIVE</em>}
-                </strong>
-                <div className="inline-handle-editor">
-                  <input
-                    aria-label={`Usuario de TikTok de ${p.name}`}
-                    value={p.user}
-                    onChange={(e) =>
-                      onUpdateParticipant(p.id, {
-                        user: e.target.value.startsWith('@') ? e.target.value : `@${e.target.value}`,
-                        tiktokLinked: false,
-                      })
-                    }
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault()
-                        onSyncParticipant(p.id, p.user)
-                      }
-                    }}
-                    placeholder="@usuario"
-                  />
-                  <button
-                    type="button"
-                    className={`tiktok-sync-btn ${p.tiktokLinked ? 'linked' : ''}`}
-                    disabled={syncingParticipantId === p.id}
-                    onClick={() => onSyncParticipant(p.id, p.user)}
-                    title={`Vincular cuenta real de ${p.name}`}
-                  >
-                    {syncingParticipantId === p.id ? '…' : p.tiktokLinked ? 'Re-vincular' : 'Vincular'}
-                  </button>
-                </div>
-              </div>
-              <div className="config-gift-cell">
-                <GiftBadgeIcon
-                  name={p.gift}
-                  iconUrl={resolveGiftIconUrl(p.gift, state.giftCatalog, p.giftIconUrl)}
-                  size={28}
-                />
-                <select
-                  aria-label={`Regalo destacado de ${p.name}`}
-                  className="gift-select"
-                  value={p.gift}
-                  onChange={(e) => {
-                    const selected = state.giftCatalog.find((g) => g.name === e.target.value)
-                    onUpdateParticipant(p.id, {
-                      gift: e.target.value,
-                      giftIconUrl: selected?.iconUrl,
-                    })
-                  }}
-                >
-                  {state.giftCatalog.map((g) => (
-                    <option key={g.id} value={g.name}>
-                      {g.name} ({g.points} pts)
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <button
-                type="button"
-                className="icon-btn"
-                title={p.active ? 'Pausar participante' : 'Activar participante'}
-                onClick={() => onToggleParticipant(p.id)}
-              >
-                <Icon name="more" />
-              </button>
-            </div>
-          ))}
-
-          <button type="button" className="catalog-link" onClick={onOpenCatalog}>
-            <Icon name="gift" />
-            Abrir catálogo de regalos
-            <span>{state.giftCatalog.length} disponibles</span>
-          </button>
-        </section>
-
-        <section className="panel operation-settings">
-          <div className="settings-section">
-            <div className="section-title">
-              <h2>Reglas de interacción</h2>
-              <p>Votos y efectos para {competition}</p>
-            </div>
-            <div className="settings-form">
-              <label>
-                Tap-Tap / Me gusta
-                <select
-                  value={cfg.tapTapEnabled ? `${cfg.tapTapLikesPerPoint}:${cfg.tapTapPointsValue}` : 'off'}
-                  onChange={(e) => {
-                    const val = e.target.value
-                    if (val === 'off') {
-                      onUpdateConfig(competition, { tapTapEnabled: false })
-                    } else {
-                      const [likes, pts] = val.split(':').map(Number)
-                      onUpdateConfig(competition, {
-                        tapTapEnabled: true,
-                        tapTapLikesPerPoint: likes,
-                        tapTapPointsValue: pts,
-                      })
-                    }
-                  }}
-                >
-                  <option value="100:10">100 likes = 10 pts</option>
-                  <option value="50:5">50 likes = 5 pts</option>
-                  <option value="10:1">10 likes = 1 pt</option>
-                  <option value="off">Desactivado</option>
-                </select>
-              </label>
-
-              <label>
-                Cooldown (segundos)
-                <input
-                  type="number"
-                  min={0}
-                  max={120}
-                  value={cfg.cooldownSeconds}
-                  onChange={(e) =>
-                    onUpdateConfig(competition, { cooldownSeconds: Math.max(0, Number(e.target.value) || 0) })
-                  }
-                />
-              </label>
-
-              <label>
-                Palabras clave
-                <input
-                  value={cfg.keywords}
-                  onChange={(e) => onUpdateConfig(competition, { keywords: e.target.value })}
-                />
-              </label>
-
-              <label>
-                Efecto visual
-                <select
-                  value={cfg.visualEffectMode}
-                  onChange={(e) =>
-                    onUpdateConfig(competition, {
-                      visualEffectMode: e.target.value as EventConfigItem['visualEffectMode'],
-                    })
-                  }
-                >
-                  <option value="niebla_destello">Niebla + destello sobrio</option>
-                  <option value="solo_contador">Solo contador</option>
-                </select>
-              </label>
-            </div>
-          </div>
-
-          <div className="settings-section">
-            <div className="section-title">
-              <h2>
-                {competition === 'Activaciones'
-                  ? 'Parámetros de Activaciones'
-                  : `Tiempo y parámetros de ${competition}`}
-              </h2>
-              <p>
-                {competition === 'Activaciones'
-                  ? 'Reglas de multiplicador y capacidad para la sala activa'
-                  : 'Valores sincronizados directamente con el reloj en vivo y OBS'}
-              </p>
-            </div>
-
-            <div className="parameter-list">
-              {competition !== 'Activaciones' && (
-                <label>
-                  <span>
-                    {competition === 'Papa Quemada'
-                      ? 'Tiempo por turno (MM:SS)'
-                      : 'Duración de ronda / bloque (MM:SS)'}
-                  </span>
-                  <input
-                    value={durationDraft ?? durationLabel}
-                    onChange={(e) => setDurationDraft(e.target.value)}
-                    onBlur={(e) => handleDurationCommit(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault()
-                        handleDurationCommit((e.target as HTMLInputElement).value)
-                      }
-                    }}
-                    placeholder="03:00"
-                  />
-                </label>
-              )}
-
-              <label>
-                <span>Regalos para activar multiplicador x{cfg.multiplierFactor}</span>
-                <input
-                  type="number"
-                  min={10}
-                  max={1000}
-                  value={cfg.multiplierGiftThreshold}
-                  onChange={(e) =>
-                    onUpdateConfig(competition, {
-                      multiplierGiftThreshold: Math.max(10, Number(e.target.value) || 100),
-                    })
-                  }
-                />
-              </label>
-
-              {(competition === 'VS' || competition === 'Multi PK' || competition === 'Equipos') && (
-                <label>
-                  <span>Cantidad de rondas</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={20}
-                    value={cfg.roundsCount}
-                    onChange={(e) =>
-                      onUpdateConfig(competition, {
-                        roundsCount: Math.max(1, Number(e.target.value) || 3),
-                      })
-                    }
-                  />
-                </label>
-              )}
-
-              {competition === 'VS' && (
-                <>
-                  <label>
-                    <span>Wins para obtener vida extra</span>
+            <div className="cfg-card-body">
+              <div className="cfg-fields-grid">
+                {competition !== 'Activaciones' && (
+                  <label className="cfg-field">
+                    <span>
+                      {competition === 'Papa Quemada'
+                        ? 'Duración por turno (MM:SS)'
+                        : 'Duración base (MM:SS)'}
+                    </span>
                     <input
-                      type="number"
-                      min={1}
-                      max={10}
-                      value={cfg.extraLifeWinsThreshold}
-                      onChange={(e) =>
-                        onUpdateConfig('VS', {
-                          extraLifeWinsThreshold: Math.max(1, Number(e.target.value) || 3),
-                        })
-                      }
+                      value={durationDraft ?? durationLabel}
+                      onChange={(e) => setDurationDraft(e.target.value)}
+                      onBlur={(e) => handleDurationCommit(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          handleDurationCommit((e.target as HTMLInputElement).value)
+                        }
+                      }}
+                      placeholder="03:00"
                     />
+                    <small>También puedes editarlo en vivo desde «Editar tiempo».</small>
                   </label>
-                  <label>
-                    <span>Permitir revancha</span>
-                    <select
-                      value={cfg.revanchaEnabled ? 'si' : 'no'}
-                      onChange={(e) =>
-                        onUpdateConfig('VS', { revanchaEnabled: e.target.value === 'si' })
-                      }
-                    >
-                      <option value="si">Habilitada</option>
-                      <option value="no">Deshabilitada</option>
-                    </select>
-                  </label>
-                </>
-              )}
+                )}
 
-              {competition === 'Equipos' && (
-                <>
-                  <label>
-                    <span>Cantidad de equipos</span>
-                    <select
-                      value={cfg.teamCount}
-                      onChange={(e) =>
-                        onUpdateConfig('Equipos', { teamCount: Number(e.target.value) as 2 | 3 })
-                      }
-                    >
-                      <option value={2}>2 equipos</option>
-                      <option value={3}>3 equipos</option>
-                    </select>
-                  </label>
-                  <label>
-                    <span>Integrantes sugeridos por equipo</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={20}
-                      value={cfg.teamMembersLimit}
-                      onChange={(e) =>
-                        onUpdateConfig('Equipos', {
-                          teamMembersLimit: Math.max(1, Number(e.target.value) || 2),
-                        })
-                      }
-                    />
-                  </label>
-                  {(['rosa', 'azul', 'morado'] as TeamId[]).slice(0, cfg.teamCount).map((tid, idx) => {
-                    const currentNames = getTeamNames(cfg)
-                    return (
-                      <label key={tid}>
-                        <span>Nombre del grupo {idx + 1}</span>
-                        <input
-                          value={cfg.teamNames?.[tid] ?? currentNames[tid]}
-                          placeholder={DEFAULT_TEAM_NAMES[tid]}
-                          onChange={(e) =>
-                            onUpdateConfig('Equipos', {
-                              teamNames: {
-                                ...currentNames,
-                                [tid]: e.target.value,
-                              },
-                            })
-                          }
-                          onBlur={(e) => {
-                            if (!e.target.value.trim()) {
-                              onUpdateConfig('Equipos', {
-                                teamNames: {
-                                  ...currentNames,
-                                  [tid]: DEFAULT_TEAM_NAMES[tid],
-                                },
-                              })
-                            }
-                          }}
-                        />
-                      </label>
-                    )
-                  })}
-                </>
-              )}
-
-              {competition === 'Metas' && (
-                <label>
-                  <span>Tiempo extra al completar nivel (segundos)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={600}
-                    value={cfg.extraTimeSeconds}
-                    onChange={(e) =>
-                      onUpdateConfig('Metas', {
-                        extraTimeSeconds: Math.max(0, Number(e.target.value) || 0),
-                      })
-                    }
-                  />
-                </label>
-              )}
-
-              {competition === 'Papa Quemada' && (
-                <label>
-                  <span>Incremento de meta por ronda (pts)</span>
+                <label className="cfg-field">
+                  <span>Regalos para multiplicador x{cfg.multiplierFactor}</span>
                   <input
                     type="number"
                     min={10}
                     max={1000}
-                    value={cfg.potatoStepGoal}
+                    value={cfg.multiplierGiftThreshold}
                     onChange={(e) =>
-                      onUpdateConfig('Papa Quemada', {
-                        potatoStepGoal: Math.max(10, Number(e.target.value) || 30),
+                      onUpdateConfig(competition, {
+                        multiplierGiftThreshold: Math.max(10, Number(e.target.value) || 100),
                       })
                     }
                   />
+                  <small>Cantidad de regalos para habilitar el botón x{cfg.multiplierFactor}.</small>
                 </label>
-              )}
+
+                {competition === 'VS' && (
+                  <>
+                    <label className="cfg-field">
+                      <span>Wins para vida extra</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={10}
+                        value={cfg.extraLifeWinsThreshold}
+                        onChange={(e) =>
+                          onUpdateConfig('VS', {
+                            extraLifeWinsThreshold: Math.max(1, Number(e.target.value) || 3),
+                          })
+                        }
+                      />
+                      <small>Las wins se suman solas al finalizar o lanzar revancha.</small>
+                    </label>
+                    <label className="cfg-field">
+                      <span>Permitir revancha</span>
+                      <select
+                        value={cfg.revanchaEnabled ? 'si' : 'no'}
+                        onChange={(e) =>
+                          onUpdateConfig('VS', { revanchaEnabled: e.target.value === 'si' })
+                        }
+                      >
+                        <option value="si">Habilitada</option>
+                        <option value="no">Deshabilitada</option>
+                      </select>
+                      <small>Muestra el botón Revancha en la pantalla del VS.</small>
+                    </label>
+                  </>
+                )}
+
+                {competition === 'Equipos' && (
+                  <>
+                    <label className="cfg-field">
+                      <span>Cantidad de equipos</span>
+                      <select
+                        value={cfg.teamCount}
+                        onChange={(e) =>
+                          onUpdateConfig('Equipos', { teamCount: Number(e.target.value) as 2 | 3 })
+                        }
+                      >
+                        <option value={2}>2 equipos</option>
+                        <option value={3}>3 equipos</option>
+                      </select>
+                      <small>Asigna integrantes arrastrándolos dentro de Equipos.</small>
+                    </label>
+                    {(['rosa', 'azul', 'morado'] as TeamId[])
+                      .slice(0, cfg.teamCount)
+                      .map((tid, idx) => {
+                        const currentNames = getTeamNames(cfg)
+                        return (
+                          <label className="cfg-field" key={tid}>
+                            <span>Nombre del equipo {idx + 1}</span>
+                            <input
+                              value={cfg.teamNames?.[tid] ?? currentNames[tid]}
+                              placeholder={DEFAULT_TEAM_NAMES[tid]}
+                              onChange={(e) =>
+                                onUpdateConfig('Equipos', {
+                                  teamNames: {
+                                    ...currentNames,
+                                    [tid]: e.target.value,
+                                  },
+                                })
+                              }
+                              onBlur={(e) => {
+                                if (!e.target.value.trim()) {
+                                  onUpdateConfig('Equipos', {
+                                    teamNames: {
+                                      ...currentNames,
+                                      [tid]: DEFAULT_TEAM_NAMES[tid],
+                                    },
+                                  })
+                                }
+                              }}
+                            />
+                          </label>
+                        )
+                      })}
+                  </>
+                )}
+
+                {competition === 'Metas' && (
+                  <label className="cfg-field">
+                    <span>Tiempo extra al completar nivel (seg)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={600}
+                      value={cfg.extraTimeSeconds}
+                      onChange={(e) =>
+                        onUpdateConfig('Metas', {
+                          extraTimeSeconds: Math.max(0, Number(e.target.value) || 0),
+                        })
+                      }
+                    />
+                    <small>Aplica al modo Escenario cuando sube de nivel.</small>
+                  </label>
+                )}
+
+                {competition === 'Papa Quemada' && (
+                  <label className="cfg-field">
+                    <span>Incremento de meta por ronda (pts)</span>
+                    <input
+                      type="number"
+                      min={10}
+                      max={1000}
+                      value={cfg.potatoStepGoal}
+                      onChange={(e) =>
+                        onUpdateConfig('Papa Quemada', {
+                          potatoStepGoal: Math.max(10, Number(e.target.value) || 30),
+                        })
+                      }
+                    />
+                    <small>Aumento de objetivo al avanzar cada turno.</small>
+                  </label>
+                )}
+              </div>
 
               {competition === 'Activaciones' && (
-                <label>
-                  <span>Capacidad máxima de participantes</span>
-                  <input
-                    type="number"
-                    min={10}
-                    max={200}
-                    value={cfg.capacity}
-                    onChange={(e) =>
-                      onUpdateConfig('Activaciones', {
-                        capacity: Math.max(10, Number(e.target.value) || 60),
-                      })
-                    }
-                  />
-                </label>
+                <div className="cfg-info-note">
+                  <Icon name="sparkles" size={15} />
+                  <span>
+                    <strong>Activaciones</strong> funciona de forma continua (sin reloj ni rondas)
+                    y soporta más de 50 participantes. Cada donador activa a una chica enviando su
+                    icono activador primero.
+                  </span>
+                </div>
+              )}
+
+              {competition === 'Metas' && (
+                <div className="cfg-info-note">
+                  <Icon name="target" size={15} />
+                  <span>
+                    En <strong>Metas</strong> no se usa icono activador: todos los regalos se
+                    acumulan directamente en la participante en turno desde que pulsas Iniciar, e
+                    incluso después de acabar el reloj hasta cambiar de participante.
+                  </span>
+                </div>
               )}
             </div>
+          </section>
 
-            <div className="toggles">
-              <label>
-                <span>
-                  <strong>Ajustes manuales en vivo</strong>
-                  <small>Sin detener recolección</small>
-                </span>
-                <input
-                  type="checkbox"
-                  checked={cfg.manualLiveAdjustments}
-                  onChange={(e) =>
-                    onUpdateConfig(competition, { manualLiveAdjustments: e.target.checked })
-                  }
-                />
-                <i />
-              </label>
-              <label>
-                <span>
-                  <strong>Efectos OBS</strong>
-                  <small>Niebla y Congelados según la dinámica</small>
-                </span>
-                <input
-                  type="checkbox"
-                  checked={cfg.obsEffectsEnabled}
-                  onChange={(e) =>
-                    onUpdateConfig(competition, { obsEffectsEnabled: e.target.checked })
-                  }
-                />
-                <i />
-              </label>
+          {/* 2. Interacción y efectos en vivo */}
+          <section className="panel cfg-card">
+            <div className="panel-head">
+              <div>
+                <h2>Interacción y efectos OBS</h2>
+                <p>Cómo suman los likes y qué efectos visuales se permiten en {competition}</p>
+              </div>
             </div>
-          </div>
-        </section>
+
+            <div className="cfg-card-body">
+              <div className="cfg-fields-grid">
+                <label className="cfg-field">
+                  <span>Tap-Tap / Me gusta</span>
+                  <select
+                    value={
+                      cfg.tapTapEnabled ? `${cfg.tapTapLikesPerPoint}:${cfg.tapTapPointsValue}` : 'off'
+                    }
+                    onChange={(e) => {
+                      const val = e.target.value
+                      if (val === 'off') {
+                        onUpdateConfig(competition, { tapTapEnabled: false })
+                      } else {
+                        const [likes, pts] = val.split(':').map(Number)
+                        onUpdateConfig(competition, {
+                          tapTapEnabled: true,
+                          tapTapLikesPerPoint: likes,
+                          tapTapPointsValue: pts,
+                        })
+                      }
+                    }}
+                  >
+                    <option value="100:10">100 likes = 10 pts</option>
+                    <option value="50:5">50 likes = 5 pts</option>
+                    <option value="10:1">10 likes = 1 pt</option>
+                    <option value="off">Desactivado</option>
+                  </select>
+                  <small>Los likes se acumulan entre ráfagas para sumar puntos reales.</small>
+                </label>
+
+                <label className="cfg-field">
+                  <span>Estilo visual en OBS</span>
+                  <select
+                    value={cfg.visualEffectMode}
+                    onChange={(e) =>
+                      onUpdateConfig(competition, {
+                        visualEffectMode: e.target.value as EventConfigItem['visualEffectMode'],
+                      })
+                    }
+                  >
+                    <option value="niebla_destello">Niebla + destello</option>
+                    <option value="solo_contador">Solo contador (minimal)</option>
+                  </select>
+                  <small>Elige si quieres animaciones completas o vista limpia.</small>
+                </label>
+              </div>
+
+              <div className="toggles cfg-toggles">
+                <label>
+                  <span>
+                    <strong>Ajustes manuales en vivo</strong>
+                    <small>Permite sumar o restar puntos sin detener la recolección</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={cfg.manualLiveAdjustments}
+                    onChange={(e) =>
+                      onUpdateConfig(competition, { manualLiveAdjustments: e.target.checked })
+                    }
+                  />
+                  <i />
+                </label>
+                <label>
+                  <span>
+                    <strong>Efectos OBS (Niebla / Congelados)</strong>
+                    <small>Habilita los botones de efectos en el overlay de {competition}</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={cfg.obsEffectsEnabled}
+                    onChange={(e) =>
+                      onUpdateConfig(competition, { obsEffectsEnabled: e.target.checked })
+                    }
+                  />
+                  <i />
+                </label>
+              </div>
+            </div>
+          </section>
+
+          {/* 3. Acceso rápido a Participantes y Catálogo de regalos */}
+          <section className="panel cfg-card">
+            <div className="panel-head">
+              <div>
+                <h2>Participantes y regalos</h2>
+                <p>
+                  {activeCount} activos · {reserveCount} en reserva en {state.room}
+                </p>
+              </div>
+              <div className="panel-head-tools">
+                <Button icon="link" disabled={syncingAllParticipants} onClick={onSyncAllParticipants}>
+                  {syncingAllParticipants ? 'Vinculando…' : 'Sync TikTok'}
+                </Button>
+                <Button icon="gift" onClick={onOpenCatalog}>
+                  Catálogo ({state.giftCatalog.length})
+                </Button>
+                <Button tone="primary" icon="users" onClick={onEditParticipants}>
+                  Ver todos ({state.participants.length})
+                </Button>
+              </div>
+            </div>
+
+            <div className="cfg-card-body">
+              <div className="cfg-quick-add">
+                <div className="search compact">
+                  <Icon name="search" size={14} />
+                  <input
+                    value={tiktokInput}
+                    onChange={(e) => setTiktokInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        void handleLinkProfile()
+                      }
+                    }}
+                    placeholder="Agregar rápido un @usuario de TikTok…"
+                  />
+                </div>
+                <Button
+                  tone="primary"
+                  icon="plus"
+                  onClick={() => void handleLinkProfile()}
+                  disabled={lookingUp || !tiktokInput.trim()}
+                >
+                  {lookingUp ? 'Buscando…' : 'Agregar'}
+                </Button>
+              </div>
+
+              {lookupResult?.found && (
+                <div className="tiktok-lookup-preview compact">
+                  <Avatar
+                    person={{ id: 1, name: lookupResult.displayName, avatarUrl: lookupResult.avatarUrl }}
+                    size={36}
+                  />
+                  <div>
+                    <strong>
+                      {lookupResult.displayName}
+                      {lookupResult.verified && <em className="verified-badge">✓</em>}
+                    </strong>
+                    <small>
+                      @{lookupResult.username}
+                      {typeof lookupResult.followers === 'number'
+                        ? ` · ${lookupResult.followers.toLocaleString('es-CO')} seguidores`
+                        : ''}
+                    </small>
+                  </div>
+                  <span className={`tiktok-live-chip ${lookupResult.isLive ? 'live' : ''}`}>
+                    {lookupResult.isLive ? 'EN VIVO' : 'Verificado'}
+                  </span>
+                </div>
+              )}
+
+              <p className="cfg-helper-text">
+                Usa <strong>Ver todos ({state.participants.length})</strong> para buscar, editar o
+                eliminar usuarios en la ventana amplia, y configura sus equipos arrastrándolos
+                dentro de la pestaña <strong>Equipos</strong>.
+              </p>
+            </div>
+          </section>
+        </div>
       </div>
-    </>
+    </div>
   )
 }

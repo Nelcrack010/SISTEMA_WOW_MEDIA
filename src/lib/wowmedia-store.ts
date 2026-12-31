@@ -1,14 +1,17 @@
 import 'server-only'
 
 import { getPayloadClient } from '@/lib/payload'
+import { isValidRouletteStyle } from '@/lib/roulette-themes'
 import {
   addToEventScores,
   buildParticipantBreakdown,
+  createInitialExtrasState,
   createInitialLiveState,
   createInitialRooms,
   formatClock,
 } from '@/lib/wowmedia-defaults'
 import type {
+  CustomRoulette,
   EventMechanicsState,
   EventName,
   EventTimerState,
@@ -21,6 +24,7 @@ import type {
 
 const LIVE_STATE_KEY = 'wowmedia:live-state'
 const BOOT_ID_KEY = 'wowmedia:last-boot-id'
+const GIFT_BOOT_RESET_KEY = 'wowmedia:last-gift-boot-id'
 
 const globalLockRef = globalThis as typeof globalThis & {
   __wowmediaStateWriteQueue?: Promise<void>
@@ -150,11 +154,138 @@ function normalizeLiveState(raw: Partial<WowmediaLiveState> | null): WowmediaLiv
     goals: { ...defaults.goals, ...(raw.goals ?? {}) },
     potato: { ...defaults.potato, ...(raw.potato ?? {}) },
     participants,
+    collectionPaused: Boolean(raw.collectionPaused),
+    donorIconActivations:
+      raw.donorIconActivations && typeof raw.donorIconActivations === 'object'
+        ? raw.donorIconActivations
+        : {},
     eventScores:
       raw.eventScores && typeof raw.eventScores === 'object' ? raw.eventScores : {},
     giftCatalog: baseCatalog,
     giftEvents: Array.isArray(raw.giftEvents) ? raw.giftEvents : defaults.giftEvents,
     sessions: Array.isArray(raw.sessions) ? raw.sessions : defaults.sessions,
+    extras: (() => {
+      const defExtras = createInitialExtrasState()
+      const rawExtras = raw.extras
+      if (!rawExtras || typeof rawExtras !== 'object') return defExtras
+      const legacyMode =
+        rawExtras.rouletteMode === 'participantes' ||
+        rawExtras.rouletteMode === 'retos' ||
+        rawExtras.rouletteMode === 'personalizada'
+          ? rawExtras.rouletteMode
+          : defExtras.rouletteMode
+      const legacyItems = Array.isArray(rawExtras.rouletteItems)
+        ? rawExtras.rouletteItems.filter((x): x is string => typeof x === 'string')
+        : defExtras.rouletteItems
+      const legacyHistory = Array.isArray(rawExtras.rouletteHistory)
+        ? rawExtras.rouletteHistory.slice(0, 12)
+        : defExtras.rouletteHistory
+      const legacySpinItems = Array.isArray(rawExtras.rouletteSpinItems)
+        ? rawExtras.rouletteSpinItems.filter((x): x is string => typeof x === 'string')
+        : defExtras.rouletteSpinItems
+
+      // Normalizar cuadros de ruletas personalizadas (o migrar desde los campos legacy)
+      const normalizedRoulettes: CustomRoulette[] = (() => {
+        if (Array.isArray(rawExtras.roulettes) && rawExtras.roulettes.length > 0) {
+          const valid = rawExtras.roulettes
+            .filter((item): item is CustomRoulette => Boolean(item && typeof item === 'object' && typeof item.id === 'string'))
+            .map((item, idx) => ({
+              id: item.id,
+              name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : `Ruleta ${idx + 1}`,
+              mode:
+                item.mode === 'participantes' || item.mode === 'retos' || item.mode === 'personalizada'
+                  ? item.mode
+                  : ('personalizada' as const),
+              styleId: isValidRouletteStyle(item.styleId) ? item.styleId : ('classic' as const),
+              items: Array.isArray(item.items)
+                ? item.items.filter((x): x is string => typeof x === 'string')
+                : [],
+              removeWinner: Boolean(item.removeWinner),
+              history: Array.isArray(item.history)
+                ? item.history.filter((x): x is string => typeof x === 'string').slice(0, 12)
+                : [],
+              spinId: typeof item.spinId === 'number' && Number.isFinite(item.spinId) ? item.spinId : 0,
+              spinStartAt:
+                typeof item.spinStartAt === 'number' && Number.isFinite(item.spinStartAt) ? item.spinStartAt : 0,
+              startAngle:
+                typeof item.startAngle === 'number' && Number.isFinite(item.startAngle) ? item.startAngle : 0,
+              targetAngle:
+                typeof item.targetAngle === 'number' && Number.isFinite(item.targetAngle) ? item.targetAngle : 0,
+              spinItems: Array.isArray(item.spinItems)
+                ? item.spinItems.filter((x): x is string => typeof x === 'string')
+                : [],
+              winner: typeof item.winner === 'string' ? item.winner : null,
+              spinDurationMs:
+                typeof item.spinDurationMs === 'number' && Number.isFinite(item.spinDurationMs)
+                  ? Math.max(1500, Math.min(10000, item.spinDurationMs))
+                  : 3800,
+              showTitleOnLive: item.showTitleOnLive !== false,
+            }))
+          if (valid.length > 0) return valid
+        }
+
+        const defaults = defExtras.roulettes ?? []
+        if (defaults.length === 0) return []
+        return [
+          {
+            ...defaults[0],
+            mode: legacyMode,
+            items: legacyItems,
+            removeWinner: Boolean(rawExtras.rouletteRemoveWinner),
+            history: legacyHistory,
+            spinId: rawExtras.rouletteSpinId ?? 0,
+            spinStartAt: rawExtras.rouletteSpinStartAt ?? 0,
+            startAngle: rawExtras.rouletteStartAngle ?? 0,
+            targetAngle: rawExtras.rouletteTargetAngle ?? 0,
+            spinItems: legacySpinItems,
+            winner: rawExtras.rouletteWinner ?? null,
+          },
+          ...defaults.slice(1),
+        ]
+      })()
+
+      const activeRouletteId =
+        typeof rawExtras.activeRouletteId === 'string' &&
+        normalizedRoulettes.some((r) => r.id === rawExtras.activeRouletteId)
+          ? rawExtras.activeRouletteId
+          : (normalizedRoulettes[0]?.id ?? defExtras.activeRouletteId)
+
+      return {
+        ...defExtras,
+        ...rawExtras,
+        rouletteMode: legacyMode,
+        rouletteItems: legacyItems,
+        rouletteRemoveWinner: Boolean(rawExtras.rouletteRemoveWinner),
+        rouletteHistory: legacyHistory,
+        rouletteSpinItems: legacySpinItems,
+        roulettes: normalizedRoulettes,
+        activeRouletteId,
+        tapTapTarget:
+          typeof rawExtras.tapTapTarget === 'number' && Number.isFinite(rawExtras.tapTapTarget)
+            ? Math.max(100, rawExtras.tapTapTarget)
+            : defExtras.tapTapTarget,
+        tapTapManualOffset:
+          typeof rawExtras.tapTapManualOffset === 'number' &&
+          Number.isFinite(rawExtras.tapTapManualOffset)
+            ? rawExtras.tapTapManualOffset
+            : defExtras.tapTapManualOffset,
+        tapTapReward:
+          typeof rawExtras.tapTapReward === 'string'
+            ? rawExtras.tapTapReward
+            : defExtras.tapTapReward,
+        tapTapSource:
+          rawExtras.tapTapSource === 'room_total' || rawExtras.tapTapSource === 'session'
+            ? rawExtras.tapTapSource
+            : defExtras.tapTapSource,
+        tapTapShowTopUsers:
+          typeof rawExtras.tapTapShowTopUsers === 'boolean'
+            ? rawExtras.tapTapShowTopUsers
+            : defExtras.tapTapShowTopUsers,
+        quickNotes: Array.isArray(rawExtras.quickNotes)
+          ? rawExtras.quickNotes.slice(0, 30)
+          : defExtras.quickNotes,
+      }
+    })(),
     collectionHistory: Array.isArray(raw.collectionHistory)
       ? raw.collectionHistory.slice(0, 1000)
       : (Array.isArray(raw.giftEvents) ? raw.giftEvents : defaults.giftEvents).map((ev) => {
@@ -253,9 +384,24 @@ function mergeNewerServerTikTokEvents(
       ...p,
       avatarUrl: p.avatarUrl || serverCopy?.avatarUrl,
       score: bonus ? p.score + bonus.points : p.score,
-      gift: bonus ? bonus.gift : p.gift,
+      // Preservar siempre el icono activador asignado a la participante
+      gift: p.gift,
     }
   })
+
+  // Incorporar activaciones por icono creadas por los regalos recién llegados desde TikTok
+  const mergedDonorIconActivations: Record<string, number> = {
+    ...(clientState.donorIconActivations ?? {}),
+  }
+  for (let i = missedServerEvents.length - 1; i >= 0; i -= 1) {
+    const ev = missedServerEvents[i]
+    if (ev.isTriggerIcon && ev.participantId > 0) {
+      const k = ev.donor.trim().toLowerCase().replace(/^@+/, '')
+      if (k) {
+        mergedDonorIconActivations[`@${k}`] = ev.participantId
+      }
+    }
+  }
 
   const existingHistoryIds = new Set((clientState.collectionHistory ?? []).map((h) => h.id))
   const existingHistoryExtIds = new Set(
@@ -282,6 +428,7 @@ function mergeNewerServerTikTokEvents(
   return {
     ...clientState,
     participants: mergedParticipants,
+    donorIconActivations: mergedDonorIconActivations,
     eventScores: mergedEventScores,
     rooms: syncActiveRoomParticipants(clientState.rooms, clientState.room, mergedParticipants),
     giftEvents: [...missedServerEvents, ...clientState.giftEvents].slice(0, 200),
@@ -395,6 +542,7 @@ export function resetStateForProgramStartup(current: WowmediaLiveState): Wowmedi
         ...p,
         score: 0,
         wins: 0,
+        eliminatedFromGoals: false,
         potatoStatus: isTurn ? 'turno' : 'espera',
       }
     })
@@ -420,6 +568,7 @@ export function resetStateForProgramStartup(current: WowmediaLiveState): Wowmedi
           remainingSeconds: dur,
           status: 'idle',
           round: 1,
+          endsAt: undefined,
         } satisfies EventTimerState,
       ]
     }),
@@ -445,10 +594,12 @@ export function resetStateForProgramStartup(current: WowmediaLiveState): Wowmedi
     version: (current.version ?? 0) + 1,
     updatedAt: now.toISOString(),
     connected: false,
+    collectionPaused: false,
     sessionSeconds: 0,
     totalEventsCount: 0,
     rooms: resetRooms,
     participants: resetActiveParticipants,
+    donorIconActivations: {},
     eventScores: {},
     giftEvents: [],
     timers: resetTimers,
@@ -500,25 +651,50 @@ export async function ensureStartupReset(): Promise<void> {
       if (globalLockRef.__wowmediaBootResetDoneFor === bootId) return
 
       const payload = await getPayloadClient()
-      const lastBootId = await payload.kv.get<string>(BOOT_ID_KEY)
-      if (lastBootId === bootId) {
-        globalLockRef.__wowmediaBootResetDoneFor = bootId
-        return
-      }
-
       const stored = await payload.kv.get<Partial<WowmediaLiveState>>(LIVE_STATE_KEY)
       if (!stored) {
         const initial = createInitialLiveState()
         await payload.kv.set(LIVE_STATE_KEY, initial)
-        await payload.kv.set(BOOT_ID_KEY, bootId)
+        await payload.kv.set(GIFT_BOOT_RESET_KEY, bootId)
+        if (process.env.WOWMEDIA_BOOT_ID) {
+          await payload.kv.set(BOOT_ID_KEY, bootId)
+        }
         globalLockRef.__wowmediaBootResetDoneFor = bootId
         return
       }
 
       const current = normalizeLiveState(stored)
-      const reset = resetStateForProgramStartup(current)
-      await payload.kv.set(LIVE_STATE_KEY, reset)
-      await payload.kv.set(BOOT_ID_KEY, bootId)
+
+      // En Electron (con WOWMEDIA_BOOT_ID explícito), reinicio completo de nuevo día
+      if (process.env.WOWMEDIA_BOOT_ID) {
+        const lastBootId = await payload.kv.get<string>(BOOT_ID_KEY)
+        if (lastBootId !== bootId) {
+          const reset = resetStateForProgramStartup(current)
+          await payload.kv.set(LIVE_STATE_KEY, reset)
+          await payload.kv.set(BOOT_ID_KEY, bootId)
+          await payload.kv.set(GIFT_BOOT_RESET_KEY, bootId)
+        }
+        globalLockRef.__wowmediaBootResetDoneFor = bootId
+        return
+      }
+
+      // En web / dev / start: cada vez que se inicia el proceso del programa, limpiar el apartado
+      // de regalos (giftEvents y contador) sin borrar participantes, cuentas ni puntajes en vivo.
+      const lastGiftBootId = await payload.kv.get<string>(GIFT_BOOT_RESET_KEY)
+      if (lastGiftBootId !== bootId) {
+        if (current.giftEvents.length > 0 || current.totalEventsCount > 0 || Object.keys(current.donorIconActivations ?? {}).length > 0) {
+          const cleared: WowmediaLiveState = {
+            ...current,
+            version: (current.version ?? 0) + 1,
+            updatedAt: new Date().toISOString(),
+            totalEventsCount: 0,
+            giftEvents: [],
+            donorIconActivations: {},
+          }
+          await payload.kv.set(LIVE_STATE_KEY, cleared)
+        }
+        await payload.kv.set(GIFT_BOOT_RESET_KEY, bootId)
+      }
       globalLockRef.__wowmediaBootResetDoneFor = bootId
     }).catch((err) => {
       globalLockRef.__wowmediaBootResetPromise = undefined

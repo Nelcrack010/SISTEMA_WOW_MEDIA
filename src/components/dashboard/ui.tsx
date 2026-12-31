@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { OBS_SLUGS, formatClock } from '@/lib/wowmedia-defaults'
 import type { EventName, EventTimerState, GiftCatalogItem, Participant } from '@/types/wowmedia'
 
@@ -605,7 +606,15 @@ export function useTikTokStudioTunnel() {
 /**
  * Muestra la URL HTTPS válida para TikTok LIVE Studio y la URL local para OBS Browser Source.
  */
-export function ObsUrl({ event }: { event: EventName }) {
+export function ObsUrl({
+  event,
+  slug,
+  label,
+}: {
+  event?: EventName
+  slug?: string
+  label?: string
+}) {
   const [copiedTarget, setCopiedTarget] = useState<'tiktok' | 'obs' | null>(null)
   const [origin, setOrigin] = useState('')
   const { tunnel, busy, startTunnel } = useTikTokStudioTunnel()
@@ -614,7 +623,8 @@ export function ObsUrl({ event }: { event: EventName }) {
     setOrigin(window.location.origin)
   }, [])
 
-  const path = `/obs/${OBS_SLUGS[event]}`
+  const resolvedSlug = slug ?? (event ? OBS_SLUGS[event] : '')
+  const path = `/obs/${resolvedSlug}`
   const localUrl = origin ? `${origin}${path}` : path
   const isOriginHttps = origin.startsWith('https://') && !origin.includes('localhost') && !origin.includes('127.0.0.1')
   const tikTokUrl = tunnel.publicUrl
@@ -638,7 +648,7 @@ export function ObsUrl({ event }: { event: EventName }) {
         </span>
         <div className="event-obs-copy">
           <div className="event-obs-badges">
-            <small>URL para TikTok LIVE Studio (HTTPS)</small>
+            <small>{label ? `${label} · TikTok LIVE Studio (HTTPS)` : 'URL para TikTok LIVE Studio (HTTPS)'}</small>
             {tikTokUrl ? (
               <em className="obs-url-status is-ready">Lista</em>
             ) : isConnecting ? (
@@ -741,14 +751,14 @@ export function WidgetPerson({
 }
 
 /**
- * Temporizador en vivo con edición directa de minutos/segundos y ajustes rápidos en todas las dinámicas.
+ * Temporizador en vivo con modal de edición elegante, reloj digital grande en borrador,
+ * steppers +/- de minutos y segundos, presets rápidos y guardado atómico confiable.
  */
 export function EditableTimer({
   label,
   timer,
   variant = 'center',
   onUpdateSeconds,
-  onSaveDefaultDuration,
 }: {
   label: string
   timer: EventTimerState
@@ -760,28 +770,44 @@ export function EditableTimer({
   const [minutes, setMinutes] = useState(String(Math.floor(timer.remainingSeconds / 60)))
   const [seconds, setSeconds] = useState(String(timer.remainingSeconds % 60).padStart(2, '0'))
   const [saveAsDefault, setSaveAsDefault] = useState(true)
+  const [mounted, setMounted] = useState(false)
 
   useEffect(() => {
-    if (!editing) {
-      setMinutes(String(Math.floor(timer.remainingSeconds / 60)))
-      setSeconds(String(timer.remainingSeconds % 60).padStart(2, '0'))
-    }
-  }, [timer.remainingSeconds, editing])
+    setMounted(true)
+  }, [])
 
-  function applyCustomTime() {
-    const mins = Math.max(0, Math.min(599, Number.parseInt(minutes || '0', 10) || 0))
-    const secs = Math.max(0, Math.min(59, Number.parseInt(seconds || '0', 10) || 0))
-    const total = Math.max(5, mins * 60 + secs)
-    onUpdateSeconds(total, saveAsDefault)
-    if (saveAsDefault && onSaveDefaultDuration) {
-      onSaveDefaultDuration(total)
-    }
-    setEditing(false)
+  // Sincronizar el borrador al abrir el editor para mostrar siempre el valor actual exacto
+  function openEditor() {
+    const base = Math.max(0, Math.round(timer.remainingSeconds))
+    setMinutes(String(Math.floor(base / 60)))
+    setSeconds(String(base % 60).padStart(2, '0'))
+    setEditing(true)
   }
 
-  function adjustDelta(delta: number) {
-    const next = Math.max(0, timer.remainingSeconds + delta)
-    onUpdateSeconds(next, false)
+  // Cerrar con Escape mientras el modal está abierto
+  useEffect(() => {
+    if (!editing) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setEditing(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [editing])
+
+  const parsedMins = Math.max(0, Math.min(599, Number.parseInt(minutes || '0', 10) || 0))
+  const parsedSecs = Math.max(0, Math.min(59, Number.parseInt(seconds || '0', 10) || 0))
+  const draftTotal = Math.max(5, parsedMins * 60 + parsedSecs)
+
+  function setDraftSeconds(nextTotal: number) {
+    const clamped = Math.max(5, Math.min(599 * 60 + 59, Math.round(nextTotal)))
+    setMinutes(String(Math.floor(clamped / 60)))
+    setSeconds(String(clamped % 60).padStart(2, '0'))
+  }
+
+  function applyCustomTime() {
+    // Una sola actualización atómica (evita carreras entre estado de reloj y duración base)
+    onUpdateSeconds(draftTotal, saveAsDefault)
+    setEditing(false)
   }
 
   const statusText =
@@ -795,7 +821,9 @@ export function EditableTimer({
 
   return (
     <div className={`editable-timer variant-${variant} status-${timer.status}`}>
-      <div className={`game-timer ${variant === 'small' ? 'small' : variant === 'horizontal' ? 'horizontal' : ''}`}>
+      <div
+        className={`game-timer ${variant === 'small' ? 'small' : variant === 'horizontal' ? 'horizontal' : ''}`}
+      >
         <span>
           {label} · <em>{statusText}</em>
         </span>
@@ -804,86 +832,189 @@ export function EditableTimer({
           <button
             type="button"
             className={`timer-edit-btn ${editing ? 'active' : ''}`}
-            onClick={() => setEditing((prev) => !prev)}
+            onClick={() => (editing ? setEditing(false) : openEditor())}
             title="Editar tiempo de esta dinámica"
           >
-            <Icon name={editing ? 'x' : 'edit'} size={12} />
-            <span>{editing ? 'Cerrar' : 'Editar tiempo'}</span>
+            <Icon name="clock" size={13} />
+            <span>Editar tiempo</span>
           </button>
         </div>
       </div>
 
-      {editing && (
-        <div className="timer-editor-popover" role="dialog" aria-label="Editor de tiempo">
-          <div className="timer-inputs-row">
-            <label>
-              <span>Min</span>
-              <input
-                type="number"
-                min={0}
-                max={599}
-                value={minutes}
-                onChange={(e) => setMinutes(e.target.value)}
-              />
-            </label>
-            <b>:</b>
-            <label>
-              <span>Seg</span>
-              <input
-                type="number"
-                min={0}
-                max={59}
-                value={seconds}
-                onChange={(e) => setSeconds(e.target.value)}
-              />
-            </label>
-            <Button tone="primary" icon="check" onClick={applyCustomTime}>
-              Aplicar
-            </Button>
-          </div>
+      {editing &&
+        mounted &&
+        createPortal(
+          <div
+            className="timer-modal-backdrop"
+            onMouseDown={() => setEditing(false)}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Editor de tiempo"
+          >
+            <form
+              className="timer-modal-card"
+              onMouseDown={(e) => e.stopPropagation()}
+              onSubmit={(e) => {
+                e.preventDefault()
+                applyCustomTime()
+              }}
+            >
+              <header className="timer-modal-head">
+                <div>
+                  <small>{label}</small>
+                  <h3>Configurar tiempo</h3>
+                </div>
+                <button
+                  type="button"
+                  className="timer-modal-close"
+                  onClick={() => setEditing(false)}
+                  aria-label="Cerrar editor de tiempo"
+                >
+                  <Icon name="x" size={16} />
+                </button>
+              </header>
 
-          <div className="timer-quick-adjust">
-            {[-60, -30, -10, 10, 30, 60].map((delta) => (
-              <button key={delta} type="button" onClick={() => adjustDelta(delta)}>
-                {delta > 0 ? `+${delta === 60 ? '1m' : `${delta}s`}` : delta === -60 ? '-1m' : `${delta}s`}
-              </button>
-            ))}
-          </div>
+              {/* Vista previa grande en vivo del tiempo que se va a aplicar */}
+              <div className="timer-modal-preview">
+                <span>Nuevo tiempo</span>
+                <strong>{formatClock(draftTotal)}</strong>
+                <small>
+                  Actual: {formatClock(timer.remainingSeconds)} · Base:{' '}
+                  {formatClock(timer.durationSeconds)}
+                </small>
+              </div>
 
-          <div className="timer-presets-row">
-            {[
-              ['00:30', 30],
-              ['01:30', 90],
-              ['03:00', 180],
-              ['05:00', 300],
-              ['10:00', 600],
-            ].map(([lbl, sec]) => (
-              <button
-                key={String(lbl)}
-                type="button"
-                onClick={() => {
-                  const val = Number(sec)
-                  setMinutes(String(Math.floor(val / 60)))
-                  setSeconds(String(val % 60).padStart(2, '0'))
-                  onUpdateSeconds(val, saveAsDefault)
-                  if (saveAsDefault && onSaveDefaultDuration) onSaveDefaultDuration(val)
-                }}
-              >
-                {lbl}
-              </button>
-            ))}
-          </div>
+              {/* Steppers cómodos de minutos y segundos */}
+              <div className="timer-steppers-grid">
+                <div className="timer-stepper-box">
+                  <span>Minutos</span>
+                  <div className="timer-stepper-controls">
+                    <button
+                      type="button"
+                      onClick={() => setDraftSeconds(draftTotal - 60)}
+                      aria-label="Restar 1 minuto"
+                    >
+                      −
+                    </button>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={3}
+                      value={minutes}
+                      onFocus={(e) => e.target.select()}
+                      onChange={(e) => setMinutes(e.target.value.replace(/\D/g, '').slice(0, 3))}
+                      aria-label="Minutos"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setDraftSeconds(draftTotal + 60)}
+                      aria-label="Sumar 1 minuto"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
 
-          <label className="timer-default-check">
-            <input
-              type="checkbox"
-              checked={saveAsDefault}
-              onChange={(e) => setSaveAsDefault(e.target.checked)}
-            />
-            <span>Guardar también como duración base de la dinámica</span>
-          </label>
-        </div>
-      )}
+                <b className="timer-stepper-colon">:</b>
+
+                <div className="timer-stepper-box">
+                  <span>Segundos</span>
+                  <div className="timer-stepper-controls">
+                    <button
+                      type="button"
+                      onClick={() => setDraftSeconds(draftTotal - 5)}
+                      aria-label="Restar 5 segundos"
+                    >
+                      −
+                    </button>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={2}
+                      value={seconds}
+                      onFocus={(e) => e.target.select()}
+                      onChange={(e) => setSeconds(e.target.value.replace(/\D/g, '').slice(0, 2))}
+                      aria-label="Segundos"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setDraftSeconds(draftTotal + 5)}
+                      aria-label="Sumar 5 segundos"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Tiempos predefinidos */}
+              <div className="timer-section-group">
+                <span className="timer-section-label">Tiempos rápidos</span>
+                <div className="timer-presets-pills">
+                  {[
+                    ['30s', 30],
+                    ['1m', 60],
+                    ['1:30', 90],
+                    ['2m', 120],
+                    ['3m', 180],
+                    ['5m', 300],
+                    ['10m', 600],
+                  ].map(([lbl, sec]) => {
+                    const val = Number(sec)
+                    return (
+                      <button
+                        key={String(lbl)}
+                        type="button"
+                        className={draftTotal === val ? 'active' : ''}
+                        onClick={() => setDraftSeconds(val)}
+                      >
+                        {lbl}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              {/* Ajustes relativos al borrador */}
+              <div className="timer-section-group">
+                <span className="timer-section-label">Sumar o restar</span>
+                <div className="timer-delta-grid">
+                  {[-60, -30, -10, 10, 30, 60].map((delta) => (
+                    <button
+                      key={delta}
+                      type="button"
+                      className={delta > 0 ? 'is-add' : 'is-sub'}
+                      onClick={() => setDraftSeconds(draftTotal + delta)}
+                    >
+                      {delta > 0
+                        ? `+${delta === 60 ? '1m' : `${delta}s`}`
+                        : delta === -60
+                          ? '−1m'
+                          : `−${Math.abs(delta)}s`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <label className="timer-default-check is-modal">
+                <input
+                  type="checkbox"
+                  checked={saveAsDefault}
+                  onChange={(e) => setSaveAsDefault(e.target.checked)}
+                />
+                <span>Guardar también como duración base de esta dinámica</span>
+              </label>
+
+              <footer className="timer-modal-foot">
+                <Button onClick={() => setEditing(false)}>Cancelar</Button>
+                <Button type="submit" tone="primary" icon="check">
+                  Aplicar {formatClock(draftTotal)}
+                </Button>
+              </footer>
+            </form>
+          </div>,
+          document.body,
+        )}
     </div>
   )
 }

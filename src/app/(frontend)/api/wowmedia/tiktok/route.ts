@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server'
 import { getCurrentAppUser } from '@/lib/app-auth'
-import { getTikTokConnectorStatus, sendTikTokConnectorCommand } from '@/lib/tiktok-connector'
+import {
+  getTikTokConnectorStatus,
+  resetTikTokLikes,
+  sendTikTokConnectorCommand,
+} from '@/lib/tiktok-connector'
 
 export const dynamic = 'force-dynamic'
 
@@ -22,9 +26,9 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Sesión no autorizada.' }, { status: 401 })
   }
 
-  let body: { action?: string; username?: string }
+  let body: { action?: string; username?: string; roomId?: string }
   try {
-    body = (await request.json()) as { action?: string; username?: string }
+    body = (await request.json()) as { action?: string; username?: string; roomId?: string }
   } catch {
     return NextResponse.json({ error: 'Body JSON inválido.' }, { status: 400 })
   }
@@ -34,7 +38,12 @@ export async function POST(request: Request) {
     if (!username) {
       return NextResponse.json({ error: 'El campo username es requerido.' }, { status: 400 })
     }
-    sendTikTokConnectorCommand({ type: 'connect', username })
+    const roomId = body.roomId?.trim()
+    sendTikTokConnectorCommand({
+      type: 'connect',
+      username,
+      ...(roomId && /^\d{10,24}$/.test(roomId) ? { roomId } : {}),
+    })
     return NextResponse.json({ ok: true, action: 'connect', username })
   }
 
@@ -43,5 +52,13 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true, action: 'disconnect' })
   }
 
-  return NextResponse.json({ error: 'Acción no reconocida. Usa "connect" o "disconnect".' }, { status: 400 })
+  if (body.action === 'resetLikes') {
+    resetTikTokLikes()
+    return NextResponse.json({ ok: true, action: 'resetLikes' })
+  }
+
+  return NextResponse.json(
+    { error: 'Acción no reconocida. Usa "connect", "disconnect" o "resetLikes".' },
+    { status: 400 },
+  )
 }

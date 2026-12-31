@@ -7,7 +7,11 @@ import {
   LiveOverlayEffectLayers,
   useScoreGainFlash,
 } from '@/components/obs/LiveOverlayEffects'
-import { computeTopMvp, getObsVisibleScore } from '@/lib/wowmedia-defaults'
+import {
+  computeTopMvp,
+  countDonorIconActivationsByParticipant,
+  getObsVisibleScore,
+} from '@/lib/wowmedia-defaults'
 import type { Participant, WowmediaLiveState } from '@/types/wowmedia'
 
 /**
@@ -40,8 +44,9 @@ export function ActivationsLiveOverlay({
   const isCriticalCountdown = false
   const isFinished = timer.status === 'finished'
 
+  // Ocultar en el overlay de Activaciones a quienes fueron eliminadas en Metas (sin darlas de baja)
   const activeParticipants = useMemo(
-    () => state.participants.filter((p) => p.active),
+    () => state.participants.filter((p) => p.active && !p.eliminatedFromGoals),
     [state.participants],
   )
 
@@ -77,12 +82,48 @@ export function ActivationsLiveOverlay({
     [state.giftEvents, state.room],
   )
   const topMvp = useMemo(() => computeTopMvp(roomEvents), [roomEvents])
+  const iconActivationCounts = useMemo(
+    () => countDonorIconActivationsByParticipant(state.donorIconActivations, state.participants),
+    [state.donorIconActivations, state.participants],
+  )
 
   const recentGains = useScoreGainFlash(
     activeParticipants,
     getDisplayScore,
     `${mech.frozen}-${operatorMode}-${Object.keys(mech.frozenScores).length}`,
   )
+
+  const totalCount = sortedParticipants.length
+  // Matriz adaptativa: garantiza que TODOS los participantes activos quepan en pantalla
+  const matrixCols =
+    totalCount <= 8
+      ? 1
+      : totalCount <= 16
+        ? 2
+        : totalCount <= 28
+          ? 3
+          : totalCount <= 42
+            ? 4
+            : 5
+  const isMatrix = matrixCols > 1
+  const matrixDensity =
+    totalCount <= 8
+      ? 'normal'
+      : totalCount <= 16
+        ? 'compact'
+        : totalCount <= 30
+          ? 'dense'
+          : 'ultra'
+  const matrixPreferredWidth =
+    matrixCols === 1
+      ? 264
+      : matrixCols === 2
+        ? 460
+        : matrixCols === 3
+          ? 648
+          : matrixCols === 4
+            ? 816
+            : 960
 
   const styleClass = `obs-style-${obsCfg.style.toLowerCase()}`
   const scaleFactor = operatorMode
@@ -93,6 +134,8 @@ export function ActivationsLiveOverlay({
 
   const stateClasses = [
     'tt-activations-stage',
+    isMatrix ? 'is-matrix' : '',
+    `density-${matrixDensity}`,
     styleClass,
     effectsEnabled ? 'fx-enabled' : 'fx-minimal',
     fogActive ? 'fx-fog' : '',
@@ -109,14 +152,16 @@ export function ActivationsLiveOverlay({
   return (
     <div
       className={stateClasses}
-      style={
-        scaleFactor !== 1
+      style={{
+        width: isMatrix ? `${matrixPreferredWidth}px` : undefined,
+        maxWidth: isFullscreenObs ? 'calc(100vw - 16px)' : '100%',
+        ...(scaleFactor !== 1
           ? {
               transform: `scale(${scaleFactor})`,
               transformOrigin: isFullscreenObs ? 'top center' : 'center center',
             }
-          : undefined
-      }
+          : {}),
+      }}
     >
       <LiveOverlayEffectLayers
         effectsEnabled={effectsEnabled}
@@ -132,7 +177,7 @@ export function ActivationsLiveOverlay({
           <span className={`tt-live-dot status-${timer.status}`} />
           <Icon name="sparkles" size={13} />
           <div className="tt-act-title-text">
-            <strong>ACTIVACIONES · RONDA {timer.round}</strong>
+            <strong>ACTIVACIONES</strong>
             <small>
               {state.room} · {sortedParticipants.length}{' '}
               {sortedParticipants.length === 1 ? 'participante' : 'participantes'}
@@ -148,8 +193,11 @@ export function ActivationsLiveOverlay({
         frozenActive={frozenActive}
       />
 
-      {/* Listado vertical de participantes: usuario, nombre y puntos correspondientes */}
-      <div className="tt-vertical-list">
+      {/* Matriz adaptativa de participantes: caben TODOS sin ocultar a nadie */}
+      <div
+        className={`tt-vertical-list ${isMatrix ? 'tt-matrix-grid' : ''}`}
+        style={isMatrix ? ({ '--matrix-cols': matrixCols } as React.CSSProperties) : undefined}
+      >
         {sortedParticipants.length === 0 ? (
           <div className="tt-empty-card">
             <strong>Sin participantes activos</strong>
@@ -165,12 +213,31 @@ export function ActivationsLiveOverlay({
             const gainDelta = recentGains[p.id]
             const diffToLeader = Math.max(0, leaderScore - displayScore)
             const giftIconUrl = resolveGiftIconUrl(p.gift, state.giftCatalog, p.giftIconUrl)
+            const activatedCount = iconActivationCounts[p.id] ?? 0
             const handleLabel = hideNames
               ? '@oculto'
               : p.user.startsWith('@')
                 ? p.user
                 : `@${p.user}`
             const nameLabel = hideNames ? `Participante #${rank}` : p.name
+            const nameScrollThreshold =
+              matrixDensity === 'ultra'
+                ? 7
+                : matrixDensity === 'dense'
+                  ? 9
+                  : matrixDensity === 'compact'
+                    ? 11
+                    : 15
+            const userScrollThreshold =
+              matrixDensity === 'ultra'
+                ? 8
+                : matrixDensity === 'dense'
+                  ? 10
+                  : matrixDensity === 'compact'
+                    ? 13
+                    : 17
+            const shouldScrollName = isMatrix && nameLabel.length > nameScrollThreshold
+            const shouldScrollUser = isMatrix && handleLabel.length > userScrollThreshold
 
             const rowContent = (
               <>
@@ -185,15 +252,28 @@ export function ActivationsLiveOverlay({
                 </span>
 
                 <div className="tt-avatar-wrap">
-                  <Avatar person={p} size={30} />
-                  <span className="tt-gift-mini" title={p.gift}>
-                    <GiftBadgeIcon name={p.gift} iconUrl={giftIconUrl} size={14} />
-                  </span>
+                  <Avatar person={p} size={matrixDensity === 'ultra' ? 24 : matrixDensity === 'dense' ? 26 : 30} />
                 </div>
 
                 <div className="tt-identity">
                   <strong className="tt-person-name">
-                    <span>{nameLabel}</span>
+                    <span
+                      className={`tt-marquee-clip ${shouldScrollName && nameLabel.length > 6 ? 'is-scrolling' : ''}`}
+                    >
+                      <span
+                        className="tt-marquee-text"
+                        style={
+                          shouldScrollName && nameLabel.length > 6
+                            ? ({
+                                '--marquee-dur': `${Math.max(4.5, Math.min(11, nameLabel.length * 0.38))}s`,
+                                '--marquee-shift': `-${Math.min(72, Math.max(22, (nameLabel.length - 5) * 6))}px`,
+                              } as React.CSSProperties)
+                            : undefined
+                        }
+                      >
+                        {nameLabel}
+                      </span>
+                    </span>
                     {p.verified && !hideNames && (
                       <em className="tt-verified" title="Cuenta verificada">
                         ✓
@@ -203,7 +283,23 @@ export function ActivationsLiveOverlay({
                   </strong>
                   <span className="tt-person-user">
                     <TikTokLogo size={11} />
-                    <span>{handleLabel}</span>
+                    <span
+                      className={`tt-marquee-clip ${shouldScrollUser ? 'is-scrolling' : ''}`}
+                    >
+                      <span
+                        className="tt-marquee-text"
+                        style={
+                          shouldScrollUser
+                            ? ({
+                                '--marquee-dur': `${Math.max(5.2, Math.min(12, handleLabel.length * 0.36))}s`,
+                                '--marquee-shift': `-${Math.min(78, Math.max(20, (handleLabel.length - 7) * 5.2))}px`,
+                              } as React.CSSProperties)
+                            : undefined
+                        }
+                      >
+                        {handleLabel}
+                      </span>
+                    </span>
                   </span>
                   {operatorMode && (
                     <small className="tt-operator-hint">
@@ -213,6 +309,24 @@ export function ActivationsLiveOverlay({
                       {fogActive ? ' · OBS oculto (???)' : ''}
                       {isFrozenRow ? ` · OBS fijo: ${obsFrozenVal.toLocaleString('es-CO')}` : ''}
                     </small>
+                  )}
+                </div>
+
+                <div
+                  className={`tt-act-trigger-badge ${activatedCount > 0 ? 'is-activated' : ''}`}
+                  title={
+                    activatedCount > 0
+                      ? `${p.gift} · ${activatedCount} ${activatedCount === 1 ? 'donador activado' : 'donadores activados'}`
+                      : `Icono activador: ${p.gift}`
+                  }
+                >
+                  <GiftBadgeIcon
+                    name={p.gift}
+                    iconUrl={giftIconUrl}
+                    size={matrixDensity === 'ultra' ? 16 : matrixDensity === 'dense' ? 19 : 22}
+                  />
+                  {activatedCount > 0 && (
+                    <em className="tt-trigger-badge-count">⚡{activatedCount}</em>
                   )}
                 </div>
 

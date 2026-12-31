@@ -215,6 +215,21 @@ export function LiveGiftsMiniPanel({
                           size={22}
                         />
                         <span>{e.gift}</span>
+                        {e.isTriggerIcon && (
+                          <span className="gift-routing-badge is-trigger" title="Icono activador: habilitó regalos más grandes para este donador">
+                            ⚡ Activador
+                          </span>
+                        )}
+                        {!e.isTriggerIcon && e.activationSource === 'icon_activation' && (
+                          <span className="gift-routing-badge is-linked" title="Asignado automáticamente por el icono activador enviado antes">
+                            Por icono
+                          </span>
+                        )}
+                        {e.activationSource === 'metas_all_gifts' && (
+                          <span className="gift-routing-badge is-metas" title="Acumulado automáticamente en Metas (todos los regalos)">
+                            En Meta
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="points">+{e.points.toLocaleString('es-CO')}</td>
